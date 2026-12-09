@@ -1,0 +1,35 @@
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# Local dev tools / data (portable PostgreSQL, Redis, etc.)
+.devtools/
+.data/
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Agent artifacts
+.agents/
+.worktrees/
