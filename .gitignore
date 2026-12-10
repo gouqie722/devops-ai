@@ -3,7 +3,7 @@
 .env.*
 !.env.example
 
-# Local dev tools / data (portable PostgreSQL, Redis, etc.)
+# Local dev tools / data (portable Redis, etc.)
 .devtools/
 .data/
 data/

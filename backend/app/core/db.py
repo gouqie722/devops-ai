@@ -1,4 +1,4 @@
-"""Async SQLAlchemy engine and session factory."""
+"""Async SQLAlchemy engine and session factory (MySQL 8 via asyncmy)."""
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -16,6 +16,11 @@ def create_engine(settings: Settings) -> AsyncEngine:
         pool_pre_ping=True,
         pool_size=5,
         max_overflow=10,
+        # MySQL closes idle connections after wait_timeout; recycle well before that.
+        pool_recycle=1800,
+        # Business rules (e.g. last-admin protection) rely on locking reads and fresh
+        # snapshots per statement; InnoDB defaults to REPEATABLE READ.
+        isolation_level="READ COMMITTED",
     )
 
 

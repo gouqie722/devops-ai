@@ -16,7 +16,7 @@
 | Node.js / npm | v22.22.1 / 10.9.4（PowerShell 执行策略禁止 `npm.ps1`，使用 `npm.cmd`） |
 | Git | 2.46.0 |
 | Docker / WSL2 | **未安装** |
-| PostgreSQL | 便携版 17.12（EnterpriseDB binaries），`.devtools/`，127.0.0.1:5432 |
+| MySQL | 公司测试环境 MySQL（开发与 pytest 共用，见下文「数据库切换为 MySQL」）；Phase 1 初期使用的便携 PostgreSQL 17.12 已停止，文件保留在 `.devtools/` 由用户决定是否删除 |
 | Redis | 便携版 5.0.14.1（tporadowski/redis），`.devtools/`，127.0.0.1:6379 |
 
 SPEC 约定的 Windows + WSL2 + Docker 开发环境不具备。
@@ -106,3 +106,42 @@ Phase 2 中真实 GitLab 导入与 Webhook、真实 SSH 连接测试需要用户
 ## 待确认事项
 
 （暂无）
+
+## 2026-12-10 — MySQL / Redis 连接专项验证
+
+- 按用户要求，使用后端现有环境和 `load_settings()` 加载的配置执行只读连接检查；未修改连接配置、业务代码或远端数据，未执行迁移及会清空数据的 pytest。
+- 执行命令（工作目录 `backend`）：`.venv\Scripts\python.exe -u ..\.devtools\check_connections_20261210.py`。脚本仅用于本地诊断，位于已忽略的 `.devtools/`；输出不包含密码或完整连接串。沙箱内调用未返回结果后，在沙箱外实际执行两次，结果一致。
+
+### MySQL
+
+- 目标：`144.34.231.35:3307`，数据库 `devops_ai`。
+- 服务可达，但认证未完成，返回 `OperationalError`，错误码 `2061`。
+- 驱动明确报告：不允许在不安全连接上获取服务器公钥。当前配置需要受信任的 TLS 连接或固定可信服务器公钥才能继续安全验证；本次未放宽驱动安全选项。
+- `SELECT 1` 未执行成功，数据库查询能力未验证。
+
+### Redis
+
+- 目标：`144.34.231.35:6379/0`。
+- 服务可达，但返回 `AuthenticationError`：要求客户端先认证再执行 `HELLO`。
+- 当前生效的 `REDIS_URL` 未配置密码；`PING` 未成功，需配置有效认证信息后复验。
+
+- 本次实际变更仅追加此进度记录；不涉及阶段开发，无需执行前后端完整检查。下一步为补齐上述连接安全与认证配置，再复验；Phase 2 未开始。
+
+## 2026-12-10 — 按用户要求安装本机 MySQL 8.4
+
+- 检查本机未发现已安装的 MySQL 服务或 winget 包；当前 Windows 账号无管理员令牌，因此采用官方 ZIP 本地安装，不注册系统服务，不设置开机自启。
+- 来源：`https://dev.mysql.com/downloads/mysql/8.4.html?os=3`，官方包 `mysql-8.4.13.1-winx64.zip`（268.3 MiB）。下载使用官方 HTTPS 地址；MD5 `d05e97a33b1bb0f49d88f09447bc3f9c` 与官方页面一致；`Get-AuthenticodeSignature` 验证 `mysqld.exe` 为 `Valid`，签名者 Oracle America, Inc.。
+- 安装目录：`.devtools/mysql-8.4.13.1-winx64/`；实例配置、数据、日志位于 `.devtools/mysql84/`。服务器 `VERSION()` 为 `8.4.13`，启动日志确认更新版本 `8.4.13.1`。
+- 仅监听 `127.0.0.1:3306`，禁用 MySQL X 协议；使用 utf8mb4，并启用 `require-secure-transport`。
+- 通过禁用网络的初始化实例和本机共享内存连接设置随机 root 密码，配置 `root@localhost` 与 `root@127.0.0.1`；密码不写入命令参数、明文文件或日志。密文保存于 `.devtools/mysql84/root-password.enc`，复用项目 `CredentialCipher` 的 AES-256-GCM，密钥来自现有 `.env` 的 `CREDENTIAL_ENCRYPTION_KEY`，应保留该密钥。
+- 新增本机管理工具 `.devtools/manage_mysql84.py` 和 `.devtools/mysql84.ps1`（均在已忽略目录中）。管理工具使用官方客户端与固定本实例 CA 的 `VERIFY_CA` TLS 连接，自动读取加密密码。所有路径按脚本位置计算；没有修改业务代码、远端数据库或项目连接配置。
+
+### 实际验证与管理命令
+
+- `mysqld.exe --no-defaults --version` 成功。
+- 官方客户端执行 `SELECT VERSION(), @@version_comment, 1, @@bind_address, @@character_set_server` 成功：`8.4.13`、`MySQL Community Server - GPL`、`1`、`127.0.0.1`、`utf8mb4`。
+- `SHOW SESSION STATUS LIKE 'Ssl_cipher'` 返回 `TLS_AES_128_GCM_SHA256`；TLS 连接验证通过。
+- `.devtools/mysql84.ps1 status`、`stop`、`start`、`query -Sql 'SELECT VERSION(), 1'` 均实际执行成功；停止后重新启动和认证成功，最终保持运行。
+- 如当前终端执行策略限制脚本，可使用 `powershell -ExecutionPolicy Bypass -File .devtools/mysql84.ps1 status`；将末尾 `status` 换为 `start`、`stop`、`query`。`set-password` 交互输入并确认新 root 密码，同时更新加密保存的凭据，不回显密码。
+- Python 3.15 + asyncmy 直接连接此实例的 TLS 检查出现 Windows 错误 87，**该驱动路径未通过**；以上成功结果使用 MySQL 官方客户端，不能据此认定应用已完成联调。项目 `.env` 连接仍保持原配置。
+- 本次只做本机数据库安装和管理验证，未执行迁移、pytest 或前后端完整检查；未实施 Phase 2。Windows 系统服务、重启后自动运行未配置，重启后使用上述 `start` 命令启动。

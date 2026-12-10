@@ -16,7 +16,7 @@ async def app_with_failing_route() -> AsyncIterator[FastAPI]:
 
     @app.get("/boom")
     async def boom() -> None:
-        raise RuntimeError("internal detail postgresql://user:pw@db")
+        raise RuntimeError("internal detail mysql+asyncmy://user:pw@db")
 
     yield app
     await app.state.redis.aclose()
@@ -54,4 +54,4 @@ async def test_unhandled_error_is_generic(app_with_failing_route: FastAPI) -> No
         "trace_id": "t-500",
     }
     assert response.headers["x-trace-id"] == "t-500"
-    assert "postgresql" not in response.text
+    assert "mysql" not in response.text

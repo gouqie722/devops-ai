@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import InvalidCredentials
@@ -13,7 +13,8 @@ from app.services import audit
 
 
 async def find_user_by_username(session: AsyncSession, username: str) -> User | None:
-    return await session.scalar(select(User).where(func.lower(User.username) == username.lower()))
+    # users.username uses a case-insensitive collation, so equality ignores letter case.
+    return await session.scalar(select(User).where(User.username == username))
 
 
 async def authenticate(session: AsyncSession, username: str, password: str) -> User:

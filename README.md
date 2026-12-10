@@ -7,7 +7,7 @@
 ## 目录
 
 ```text
-backend/    FastAPI + SQLAlchemy + Alembic（Python 3.15，uv）
+backend/    FastAPI + SQLAlchemy + Alembic + MySQL 8（Python 3.15，uv）
 frontend/   React + TypeScript + Vite + Ant Design
 docs/       ARCHITECTURE / DATABASE / API / DEPLOYMENT
 scripts/    本地开发辅助脚本
@@ -17,15 +17,15 @@ scripts/    本地开发辅助脚本
 
 前置：Python 3.15、Node.js 22、Git。uv 可用 `python -m pip install --user uv` 安装，之后以 `python -m uv` 调用。PowerShell 下 npm 用 `npm.cmd`。
 
-1. 启动本地 PostgreSQL / Redis（便携版，放在被忽略的 `.devtools/`，仅监听 127.0.0.1）：
+1. 数据库：直接连接公司测试环境的 MySQL（≥ 8.0.16），不在本机安装数据库。启动本地 Redis（便携版，放在被忽略的 `.devtools/`，仅监听 127.0.0.1）：
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/dev-services.ps1 start   # status / stop
    ```
 
-   便携版二进制需预先放到 `.devtools/`，下载来源见 `docs/DEPLOYMENT.md`。
+   便携版 Redis 需预先放到 `.devtools/`，下载来源见 `docs/DEPLOYMENT.md`。
 
-2. 配置：复制 `.env.example` 为根目录 `.env`，把地址改为 `127.0.0.1`，按文件注释生成 `APP_SECRET_KEY`、`CREDENTIAL_ENCRYPTION_KEY`。
+2. 配置：复制 `.env.example` 为根目录 `.env`；`DATABASE_URL` 与 `TEST_DATABASE_URL` 都填测试环境 MySQL 的连接串（`mysql+asyncmy://user:pass@host:3306/db?charset=utf8mb4`），`REDIS_URL` 改为 `127.0.0.1`，按文件注释生成 `APP_SECRET_KEY`、`CREDENTIAL_ENCRYPTION_KEY`。
 
 3. 后端：
 
@@ -65,4 +65,10 @@ python -m uv run ruff check . ; python -m uv run ruff format --check . ; python 
 npm.cmd run lint ; npm.cmd run typecheck ; npm.cmd run test ; npm.cmd run build
 ```
 
-后端数据库测试需要 `TEST_DATABASE_URL`（独立测试库），未设置时相关用例跳过。
+后端数据库测试需要 `TEST_DATABASE_URL`（必须显式设置，不会回退到 `DATABASE_URL`；本地开发与 `DATABASE_URL` 相同），未设置时相关用例跳过。
+
+pytest 与本地开发共用同一个测试环境库：测试会 `alembic downgrade base` 再 `upgrade head`，并清空本平台的表（包括管理员账号），不会触及库内其他表。测试结束后恢复开发数据：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/restore-dev-db.ps1 -Username admin   # alembic upgrade head + 交互输入密码创建管理员
+```

@@ -1,5 +1,6 @@
 import asyncio
 from logging.config import fileConfig
+from typing import Any
 
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
@@ -16,6 +17,24 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# The database may be shared with other systems: keep our own version table name and only
+# let autogenerate/check look at tables defined by this platform.
+VERSION_TABLE = "devops_ai_alembic_version"
+
+
+def _include_name(name: str | None, type_: str, parent_names: Any) -> bool:
+    if type_ == "table":
+        return name in target_metadata.tables
+    return True
+
+
+_CONFIGURE_OPTS: dict[str, Any] = {
+    "target_metadata": target_metadata,
+    "version_table": VERSION_TABLE,
+    "include_name": _include_name,
+    "compare_type": True,
+}
+
 
 def _database_url() -> str:
     override = config.attributes.get("database_url")
@@ -27,17 +46,16 @@ def _database_url() -> str:
 def run_migrations_offline() -> None:
     context.configure(
         url=_database_url(),
-        target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        compare_type=True,
+        **_CONFIGURE_OPTS,
     )
     with context.begin_transaction():
         context.run_migrations()
 
 
 def _do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+    context.configure(connection=connection, **_CONFIGURE_OPTS)
     with context.begin_transaction():
         context.run_migrations()
 

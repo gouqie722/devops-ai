@@ -14,7 +14,7 @@
 | P1-02 | 工程约束与计划文档 | `AGENTS.md`、`DEVELOPMENT_PLAN.md`、`PROGRESS.md`、`README.md`、`docs/*.md` | 人工检查 |
 | P1-03 | 根目录配置 | `.gitignore`、`.env.example`、`docker-compose.yml`、`git init` | `docker compose config`（需 Docker） |
 | P1-04 | 后端工程骨架 | `backend/pyproject.toml`、`uv.lock`、`app/main.py`、`app/core/config.py`、统一错误响应、trace_id 中间件 | `uv sync`、ruff、mypy |
-| P1-05 | 数据库与迁移 | SQLAlchemy async 引擎、Alembic async env、首个迁移：`users`、`projects`、`project_members`、`gitlab_settings`、`audit_logs` | `alembic upgrade head` 于真实 PostgreSQL |
+| P1-05 | 数据库与迁移 | SQLAlchemy async 引擎、Alembic async env、首个迁移：`users`、`projects`、`project_members`、`gitlab_settings`、`audit_logs` | `alembic upgrade head` 于真实 MySQL（测试环境库） |
 | P1-06 | Redis 连接与健康检查 | `GET /api/v1/health`、`GET /api/v1/health/live` | pytest + 真实服务 |
 | P1-07 | 认证 | Argon2id 密码、HttpOnly Cookie 会话（签名 JWT）、CSRF 双提交、`/auth/login|logout|me` | pytest |
 | P1-08 | 用户管理与 RBAC | `ADMIN/DEVELOPER/VIEWER`、`/users` 管理员接口、防止删除最后管理员 | pytest |
@@ -30,7 +30,11 @@
 
 不在 Phase 1：项目导入接口、迭代、Worker、Pipeline、Agent、Agent 面板。
 
-Phase 1 状态：P1-01 ~ P1-15、P1-17 `[x]`；P1-03、P1-16 中 Docker 相关验证 `[!]`（本机无 Docker）。P1-11 真实 GitLab 连接 `[!]`（未提供测试实例）。详见 `PROGRESS.md`。
+| 编号 | 任务 | 交付物 | 验证 |
+|---|---|---|---|
+| P1-18 | 数据库切换为 MySQL（用户确认的变更） | asyncmy 驱动、MySQL 兼容的 `0001_phase1_initial`、版本表 `devops_ai_alembic_version`、Compose `mysql:8.4`、`scripts/restore-dev-db.ps1`、文档同步 | 测试环境 MySQL 上 pytest、迁移往返与 `alembic check`、HTTP 冒烟 |
+
+Phase 1 状态：P1-01 ~ P1-15、P1-17 `[x]`；P1-18 见 `PROGRESS.md`；P1-03、P1-16 中 Docker 相关验证 `[!]`（本机无 Docker）。P1-11 真实 GitLab 连接 `[!]`（未提供测试实例）。详见 `PROGRESS.md`。
 
 ## Phase 2 — 项目与迭代
 

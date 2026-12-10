@@ -14,7 +14,7 @@ PHASE1_TABLES = {"users", "projects", "project_members", "gitlab_settings", "aud
 async def _tables(app: Any) -> set[str]:
     async with app.state.engine.connect() as conn:
         rows = await conn.execute(
-            text("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'")
+            text("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")
         )
         return {r[0] for r in rows}
 

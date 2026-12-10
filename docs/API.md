@@ -43,7 +43,7 @@
 
 `GET /health/live` → `200 {"status": "ok"}`（不检查依赖）
 
-`GET /health` → 检查 PostgreSQL（`SELECT 1`）与 Redis（`PING`），各自有短超时：
+`GET /health` → 检查 MySQL（`SELECT 1`）与 Redis（`PING`），各自有短超时：
 
 ```json
 {"status": "ok", "components": {"database": "ok", "redis": "ok"}, "version": "0.1.0"}

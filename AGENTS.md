@@ -27,7 +27,8 @@
 
 | 项 | 约束 |
 |---|---|
-| 后端 | Python 3.15、FastAPI、Pydantic v2、SQLAlchemy 2.x（async + asyncpg）、Alembic；uv 管理依赖并提交 `uv.lock` |
+| 后端 | Python 3.15、FastAPI、Pydantic v2、SQLAlchemy 2.x（async + asyncmy）、Alembic；uv 管理依赖并提交 `uv.lock` |
+| 数据库 | MySQL 8（≥ 8.0.16，InnoDB、utf8mb4）；连接串 `mysql+asyncmy://...?charset=utf8mb4`；Alembic 版本表 `devops_ai_alembic_version` |
 | 前端 | React + TypeScript + Vite + Ant Design + React Router + TanStack Query + Zustand；npm 并提交 `package-lock.json` |
 | 队列 | Redis Streams + 自研 Worker；禁止 Celery、RQ、Jenkins、GitLab Runner、LangChain、LangGraph 等替代核心模块的框架 |
 | 测试 | 后端 pytest，前端 Vitest；外部服务（GitLab/SSH/LLM/Docker）在测试中可用替身，但正式业务代码路径禁止伪造结果 |
@@ -38,6 +39,8 @@
 - 数据库是业务状态最终依据。状态变更、任务创建与 Outbox 事件同事务写入。
 - 不硬编码开发机路径、主机名、密钥。配置通过环境变量（见 `.env.example`），缺少关键配置时启动报错。
 - 不为后续阶段预先创建空模块、空接口或无业务用途的抽象。
+- **数据库变更记录（2026-12-10，用户确认）**：数据库由 PostgreSQL 改为 MySQL。原因：本地开发与 pytest 直接连接公司测试环境的 MySQL（用户已确认网络可达，不再单独建测试库）；Docker Compose 改为自带 `mysql:8.4` 服务。业务规则不变，只更换数据库实现；SPEC 中涉及数据库的段落已按用户授权同步修改。
+- 测试库可能与其他系统共用：只允许操作本平台迁移创建的表；迁移前若发现同名表（`users`、`projects`、`project_members`、`gitlab_settings`、`audit_logs`）而无 `devops_ai_alembic_version`，必须停止并报告。pytest 会清空本平台表数据，结束后用 `scripts/restore-dev-db.ps1` 恢复。
 
 ## 4. 安全约束
 

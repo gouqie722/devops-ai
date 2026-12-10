@@ -1,8 +1,14 @@
 """Shared fixtures.
 
-Database tests run against a real PostgreSQL database given by ``TEST_DATABASE_URL``
+Database tests run against a real MySQL database given by ``TEST_DATABASE_URL``
 (environment or the repository ``.env``). They are skipped with an explicit reason when it
 is not configured or not reachable. Redis uses ``TEST_REDIS_URL`` / ``REDIS_URL``.
+
+The database may be shared with other systems (and with local development). Tests only
+touch this platform's tables: ``alembic downgrade base`` drops just the tables created by
+our migrations (version table ``devops_ai_alembic_version``) and each test empties only
+``PHASE1_TABLES`` with ``DELETE``. Afterwards, restore the development data with
+``scripts/restore-dev-db.ps1``.
 """
 
 import base64
@@ -34,7 +40,7 @@ def _env(name: str) -> str | None:
 TEST_DATABASE_URL = _env("TEST_DATABASE_URL")
 TEST_REDIS_URL = _env("TEST_REDIS_URL") or _env("REDIS_URL") or "redis://127.0.0.1:6379/15"
 TEST_GITLAB_URL = "https://gitlab.test.local"
-UNREACHABLE_DB_URL = "postgresql+asyncpg://nobody:nothing@127.0.0.1:1/none"
+UNREACHABLE_DB_URL = "mysql+asyncmy://nobody:nothing@127.0.0.1:1/none?charset=utf8mb4"
 UNREACHABLE_REDIS_URL = "redis://127.0.0.1:1/0"
 
 # Environment for the process (and subprocesses such as alembic / CLI). Explicit values win
@@ -56,7 +62,8 @@ from app.models import UserRole  # noqa: E402
 from app.schemas.user import UserCreate  # noqa: E402
 from app.services import user as user_service  # noqa: E402
 
-TABLES = "audit_logs, gitlab_settings, project_members, projects, users"
+# Children before parents so DELETE never violates a foreign key.
+PHASE1_TABLES = ("audit_logs", "gitlab_settings", "project_members", "projects", "users")
 
 
 def make_settings(**overrides: Any) -> Settings:
@@ -78,10 +85,10 @@ def run_alembic(*args: str) -> subprocess.CompletedProcess[str]:
 @pytest.fixture(scope="session")
 def migrated_db() -> str:
     if not TEST_DATABASE_URL:
-        pytest.skip("TEST_DATABASE_URL 未配置：跳过需要真实 PostgreSQL 的测试")
+        pytest.skip("TEST_DATABASE_URL 未配置：跳过需要真实 MySQL 的测试")
     down = run_alembic("downgrade", "base")
     if down.returncode != 0:
-        pytest.skip(f"PostgreSQL 测试库不可用：{down.stderr.strip().splitlines()[-1:]}")
+        pytest.skip(f"MySQL 测试库不可用：{down.stderr.strip().splitlines()[-1:]}")
     up = run_alembic("upgrade", "head")
     assert up.returncode == 0, up.stderr
     return TEST_DATABASE_URL
@@ -97,11 +104,12 @@ async def app(migrated_db: str) -> AsyncIterator[Any]:
 
 @pytest.fixture
 async def db(app: Any) -> AsyncIterator[Any]:
-    """Empty all Phase 1 tables before each database test and yield the session factory."""
+    """Empty this platform's Phase 1 tables before each test and yield the session factory."""
     from sqlalchemy import text
 
     async with app.state.engine.begin() as conn:
-        await conn.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
+        for table in PHASE1_TABLES:
+            await conn.execute(text(f"DELETE FROM `{table}`"))  # noqa: S608 - fixed names
     yield app.state.sessionmaker
 
 

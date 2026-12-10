@@ -6,9 +6,10 @@ The PAT is stored only as AES-GCM ciphertext and is never returned, logged or au
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any, cast
 
-from sqlalchemy import delete, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import CursorResult, delete, select, update
+from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.encryption import CredentialCipher
@@ -90,7 +91,7 @@ async def save_token(
         "updated_at": datetime.now(UTC),
     }
     stmt = insert(GitLabSettings).values(id=GITLAB_SETTINGS_ID, **values)
-    await session.execute(stmt.on_conflict_do_update(index_elements=["id"], set_=values))
+    await session.execute(stmt.on_duplicate_key_update(values))
     audit.record(
         session,
         action="gitlab_settings.update",
@@ -107,11 +108,9 @@ async def save_token(
 async def clear_token(session: AsyncSession, *, actor: User) -> None:
     # Phase 3 adds: refuse while related GitLab tasks are in flight (tasks table not yet present).
     result = await session.execute(
-        delete(GitLabSettings)
-        .where(GitLabSettings.id == GITLAB_SETTINGS_ID)
-        .returning(GitLabSettings.id)
+        delete(GitLabSettings).where(GitLabSettings.id == GITLAB_SETTINGS_ID)
     )
-    existed = result.scalar_one_or_none() is not None
+    existed = cast(CursorResult[Any], result).rowcount > 0
     audit.record(
         session,
         action="gitlab_settings.clear",

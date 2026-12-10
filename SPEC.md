@@ -48,7 +48,7 @@
 | 日志界面 | 普通可滚动日志组件，必要时使用 xterm.js；不提供交互式远程 Shell |
 | 后端 | Python 3.15、FastAPI、Uvicorn、Pydantic |
 | Python 工程 | uv、pyproject.toml、uv.lock |
-| 数据库 | PostgreSQL、SQLAlchemy 2.x、Alembic |
+| 数据库 | MySQL 8（≥ 8.0.16，InnoDB、utf8mb4）、SQLAlchemy 2.x（async + asyncmy）、Alembic |
 | 任务队列 | Redis Streams、redis-py，自研 Worker |
 | 外部调用 | HTTPX、Git CLI、Docker SDK for Python、Paramiko |
 | AI | OpenAI Python SDK，OpenAI 兼容 Chat Completions 接口 |
@@ -69,7 +69,7 @@ flowchart TD
     API --> AG[Python Agent Engine]
     AG --> LLM[OpenAI 兼容模型]
     AG -->|受控工具| SVC
-    SVC --> DB[(PostgreSQL)]
+    SVC --> DB[(MySQL)]
     SVC --> GL[GitLab API]
     GL -->|Webhook| API
     SVC --> OUT[Outbox 投递器]
@@ -94,7 +94,7 @@ flowchart TD
 - Worker：执行耗时的合并协调、构建、部署、回滚和资源清理；不得绕过业务服务的准入条件。
 - GitLab：代码仓库、分支、MR 与事件通知。不是本平台的流水线执行器。
 - Docker：提供统一、多语言、临时隔离的构建环境；目标服务器不要求 Docker。
-- PostgreSQL：任务、迭代、环境、版本、审批、审计和 Agent 会话。
+- MySQL：任务、迭代、环境、版本、审批、审计和 Agent 会话。
 - Redis：任务消费组、事件流、临时信号，不作为正式发布状态的唯一存储。
 
 API 不得在普通 HTTP 请求中同步执行完整构建或部署。异步操作返回任务或申请 ID。
@@ -447,14 +447,14 @@ LoadArtifact → SSHConnect → Upload → VerifyChecksum → Extract
 
 核心实现：
 
-1. 业务数据和任务记录、Outbox 事件在同一个 PostgreSQL 事务写入。
+1. 业务数据和任务记录、Outbox 事件在同一个 MySQL（InnoDB）事务写入。
 2. Outbox 投递器调用 `XADD`；投递失败可以补偿，允许重复消息。
 3. Worker 用 `XREADGROUP` 消费，通过数据库原子状态转换和执行租约抢占任务。
 4. 定期更新心跳及租约；执行中检查取消标志、租约和有效候选版本。
 5. 任务结果、后续状态变化、必要 Outbox 事件事务持久化后才 `XACK`。
 6. 使用 Pending 查询、`XAUTOCLAIM` 等机制回收遗留消息，但不能仅按消息 idle 时间抢走仍在运行的任务；同时检查数据库租约和执行器实际状态。
 7. 已成功/已终止的重复消息安全确认；正在其他 Worker 合法执行的消息不重复执行；可恢复失败按有限次数和退避策略重试。
-8. Redis 丢失任务时通过 PostgreSQL 未完成任务和 Outbox 补偿扫描恢复。
+8. Redis 丢失任务时通过 MySQL 中的未完成任务和 Outbox 补偿扫描恢复。
 
 Redis Streams 属于至少一次交付，业务幂等必须由数据库及外部执行核验共同保障，不宣称严格 exactly-once。
 
@@ -622,7 +622,7 @@ MVP 不单独增加测试人员/验收人员角色，由授权 DEVELOPER 或 ADM
 
 ## 16. 数据库设计
 
-采用 PostgreSQL + SQLAlchemy 2.x + Alembic，UUID 主键（单例配置表除外），时间统一 UTC，必要的枚举、外键、唯一索引和查询索引。以下字段为核心设计，实际实现可补充审计字段和必要的索引，不得改变业务含义。
+采用 MySQL 8（≥ 8.0.16，InnoDB、utf8mb4）+ SQLAlchemy 2.x + Alembic，UUID 主键（单例配置表除外），时间统一 UTC，必要的枚举、外键、唯一索引和查询索引。Alembic 版本表命名为 `devops_ai_alembic_version`，避免与同库其他系统冲突。以下字段为核心设计，实际实现可补充审计字段和必要的索引，不得改变业务含义。
 
 ```mermaid
 erDiagram
@@ -687,7 +687,7 @@ erDiagram
 - 项目发布通道在数据库事务中原子分配，active_iteration_id 必须属于同一项目。
 - `(project_id, gitlab_mr_iid)` 唯一；Webhook dedupe_key 及任务 idempotency_key 唯一。
 - 构建成功归档的产物不可覆盖；失败构建不伪造 Artifact。
-- 正式生产上线成功记录仅允许一个：对 NORMAL、PROD、SUCCESS 的部署事实建立约束（如额外 `released_iteration_id` 唯一表或 PostgreSQL 部分唯一索引结合环境字段），并在同一事务更新迭代 RELEASED 和实际生产记录。不要对所有部署成功记录错误地应用此唯一约束。
+- 正式生产上线成功记录仅允许一个：对 NORMAL、PROD、SUCCESS 的部署事实建立约束（使用额外的 `released_iteration_id` 唯一表：每个迭代的首次正式 PROD 成功上线写入一行，`released_iteration_id` 唯一），并在同一事务更新迭代 RELEASED 和实际生产记录。不要对所有部署成功记录错误地应用此唯一约束。
 - 待确认 Agent 操作只能由其归属用户确认一次；生产审批人不能等于申请人。
 - 默认模型仅一个；PAT 配置仅一条。
 - 状态更新、候选代次失效、创建任务及 Outbox 事件需根据操作使用事务、行锁或乐观并发版本，避免重复点击、乱序事件及并发 Worker 修改造成不一致。
@@ -968,7 +968,7 @@ devops-ai/
 
 ## 22. Docker Compose 和启动配置
 
-本地开发的一键启动服务：`frontend`（Nginx + React）、`api`、`worker`（可拆分 build-worker 与 deploy-worker）、`outbox`（可靠投递/补偿）、`postgres`、`redis`。在可信本地环境可以共享构建产物及日志 Volume。API 不挂载 Docker Socket；只有独立构建执行进程获得必要 Docker 权限。数据库和 Redis 端口默认不暴露公网。
+本地开发的一键启动服务：`frontend`（Nginx + React）、`api`、`worker`（可拆分 build-worker 与 deploy-worker）、`outbox`（可靠投递/补偿）、`mysql`、`redis`。在可信本地环境可以共享构建产物及日志 Volume。API 不挂载 Docker Socket；只有独立构建执行进程获得必要 Docker 权限。数据库和 Redis 端口默认不暴露公网。
 
 正式环境建议拆分构建主机与持有生产部署凭据的控制/部署主机，需要明确产物传输机制、身份认证、访问限制和资源配额。不得将本地示例 Compose 声称为完整生产安全架构。
 
@@ -976,7 +976,7 @@ devops-ai/
 
 ```dotenv
 APP_ENV=development
-DATABASE_URL=postgresql+asyncpg://devops:CHANGE_ME@postgres:5432/devops
+DATABASE_URL=mysql+asyncmy://devops:CHANGE_ME@mysql:3306/devops?charset=utf8mb4
 REDIS_URL=redis://redis:6379/0
 APP_SECRET_KEY=CHANGE_ME
 CREDENTIAL_ENCRYPTION_KEY=CHANGE_ME
@@ -1002,7 +1002,7 @@ PAT 和模型密钥通过管理界面安全保存，不要求写入 `.env`。加
 
 - [ ] 检查现有工作目录，保留用户已有文件。
 - [ ] 创建 React/FastAPI Monorepo、uv、锁定依赖及 Docker Compose。
-- [ ] 配置 PostgreSQL、Redis、Alembic、基础健康检查。
+- [ ] 配置 MySQL、Redis、Alembic、基础健康检查。
 - [ ] 实现用户认证、基础 RBAC 与项目授权边界。
 - [ ] 实现单一 GitLab PAT 配置、加密及连接测试页面/API。
 - [ ] 编写基础测试和启动文档。

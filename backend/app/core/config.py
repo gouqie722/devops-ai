@@ -56,8 +56,8 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def _check_database_url(cls, v: SecretStr) -> SecretStr:
-        if not v.get_secret_value().startswith("postgresql+asyncpg://"):
-            raise ValueError("必须以 postgresql+asyncpg:// 开头")
+        if not v.get_secret_value().startswith("mysql+asyncmy://"):
+            raise ValueError("必须以 mysql+asyncmy:// 开头")
         return v
 
     @field_validator("redis_url")

@@ -9,7 +9,7 @@
 | frontend | `frontend/`（Vite 构建，Nginx 提供静态文件并反代 `/api`） | Phase 1 |
 | api | `backend/app/main.py`（FastAPI + Uvicorn） | Phase 1 |
 | migrate | `backend/alembic/`（一次性 `alembic upgrade head`） | Phase 1 |
-| postgres | PostgreSQL，业务状态最终依据 | Phase 1 |
+| mysql | MySQL 8（Compose 内 `mysql:8.4`；本地开发直连测试环境 MySQL），业务状态最终依据 | Phase 1 |
 | redis | Redis，健康检查；Streams 调度从 Phase 3 开始 | Phase 1 |
 | worker / outbox | `backend/app/worker/` | Phase 3 引入 |
 

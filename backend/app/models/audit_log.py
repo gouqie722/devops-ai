@@ -4,11 +4,10 @@ import uuid
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Enum, ForeignKey, Index, String
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import JSON, Enum, ForeignKey, Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, CreatedAtMixin, UUIDPrimaryKeyMixin
+from app.models.base import MYSQL_TABLE_OPTIONS, Base, CreatedAtMixin, UUIDPrimaryKeyMixin
 
 
 class AuditSource(StrEnum):
@@ -29,6 +28,7 @@ class AuditLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         Index("ix_audit_logs_created_at", "created_at"),
         Index("ix_audit_logs_resource", "resource_type", "resource_id"),
         Index("ix_audit_logs_action", "action"),
+        MYSQL_TABLE_OPTIONS,
     )
 
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -58,4 +58,6 @@ class AuditLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         )
     )
     trace_id: Mapped[str | None] = mapped_column(String(64))
-    detail: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    detail: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("(JSON_OBJECT())")
+    )
