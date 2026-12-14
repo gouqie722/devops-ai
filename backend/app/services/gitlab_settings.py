@@ -43,13 +43,15 @@ class GitLabContext:
     cipher: CredentialCipher
 
 
-async def saved_client(session: AsyncSession, ctx: GitLabContext) -> GitLabClient:
+async def saved_token(session: AsyncSession, ctx: GitLabContext) -> str:
     settings = await session.get(GitLabSettings, GITLAB_SETTINGS_ID)
     if settings is None:
         raise Conflict("GITLAB_NOT_CONFIGURED", "尚未配置 GitLab Personal Access Token")
-    return GitLabClient(
-        ctx.base_url, ctx.cipher.decrypt(settings.encrypted_pat, purpose=PAT_PURPOSE)
-    )
+    return ctx.cipher.decrypt(settings.encrypted_pat, purpose=PAT_PURPOSE)
+
+
+async def saved_client(session: AsyncSession, ctx: GitLabContext) -> GitLabClient:
+    return GitLabClient(ctx.base_url, await saved_token(session, ctx))
 
 
 def token_hint(token: str) -> str:

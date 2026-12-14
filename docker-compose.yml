@@ -1,6 +1,6 @@
 # DevOps AI 本地开发/可信环境一键启动（Phase 1）。
 # 非完整生产安全架构，见 docs/DEPLOYMENT.md。
-# worker / outbox 服务在 Phase 3 加入。
+# worker 运行 DEV 构建，outbox 负责可靠投递与 Webhook 补偿。
 
 name: devops-ai
 
@@ -53,6 +53,9 @@ services:
     build:
       context: ./backend
     env_file: .env
+    environment:
+      ARTIFACT_ROOT: /data/artifacts
+      LOG_ROOT: /data/logs
     volumes:
       - artifacts:/data/artifacts
       - logs:/data/logs
@@ -65,6 +68,43 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
     # API 不挂载 Docker Socket
+
+  worker:
+    build:
+      context: ./backend
+      target: worker
+    env_file: .env
+    environment:
+      ARTIFACT_ROOT: /data/artifacts
+      LOG_ROOT: /data/logs
+    group_add:
+      - "${DOCKER_GID:-999}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - artifacts:/data/artifacts
+      - logs:/data/logs
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  outbox:
+    build:
+      context: ./backend
+    env_file: .env
+    command: ["python", "-m", "app.worker", "outbox"]
+    environment:
+      LOG_ROOT: /data/logs
+    volumes:
+      - logs:/data/logs
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   frontend:
     build:

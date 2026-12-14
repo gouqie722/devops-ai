@@ -7,6 +7,7 @@ import { delivery } from '../../api/delivery';
 import { useAsyncAction } from '../../hooks/useAsyncAction';
 import { useAuthStore } from '../../stores/auth';
 import type { Project } from '../../types/delivery';
+import { GitLabCreateActions } from './GitLabCreateActions';
 
 export function ReadinessTag({ status }: { status: Project['readiness_status'] }) {
   const labels = { READY: '已就绪', PENDING: '待配置', BLOCKED: '已阻断' };
@@ -33,7 +34,12 @@ export function ProjectsPage() {
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Card title="项目" extra={admin && <Button type="primary" onClick={() => setShowImport(true)}>导入项目</Button>}>
+      <Card title="项目" extra={admin && (
+        <Space wrap>
+          <GitLabCreateActions />
+          <Button type="primary" onClick={() => setShowImport(true)}>导入项目</Button>
+        </Space>
+      )}>
         {projects.error && <Alert showIcon type="error" message={errorMessage(projects.error)} />}
         <Table<Project> rowKey="id" loading={projects.isPending} dataSource={projects.data?.items}
           pagination={{ current: page, pageSize: 20, total: projects.data?.total, onChange: setPage, showSizeChanger: false }}

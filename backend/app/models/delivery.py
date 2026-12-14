@@ -81,6 +81,7 @@ class Environment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     runtime_config: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     health_url: Mapped[str | None] = mapped_column(String(2048))
     current_commit_sha: Mapped[str | None] = mapped_column(String(64))
+    current_artifact_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("artifacts.id"))
 
 
 class Iteration(UUIDPrimaryKeyMixin, TimestampMixin, Base):

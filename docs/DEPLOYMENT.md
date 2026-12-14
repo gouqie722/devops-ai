@@ -74,3 +74,15 @@ Phase 1 早期使用的便携 PostgreSQL（`.devtools/pgsql`、`.devtools/pgdata
 迁移后，在「项目 → 导入项目」导入 HTTPS 仓库。配置 GitLab 分支保护与 Fast-forward、确认初始基线并配置 Webhook。通过「服务器管理」录入 SSH 主机及已核实的 SHA256 指纹，再配置项目的四个环境。
 
 可从后端目录执行 `uv run python -m app.cli reconcile-mrs <项目 UUID>` 核验已接收的 MR 事件并回查待处理 MR。该命令只读查询 GitLab 并更新平台记录，Worker 接管和自动调度属于 Phase 3。
+
+## Phase 3 DEV 构建部署
+
+先执行 `make migrate`。使用现有登录管理员，在系统设置中录入 GitLab PAT。项目列表可创建 GitLab 群组、子群组和仓库，也可直接导入现有仓库。新仓库使用 `master` 作为初始分支，创建成功后平台尝试导入。
+
+在 GitLab 项目设置中停用原生 CI/CD，保留 MR 以及项目 Webhook。平台部署前会读取并核对 CI/CD 状态。配置四个固定分支的保护及 Fast-forward 合并。从平台项目初始化页设置 Webhook 和初始基线。`PUBLIC_BASE_URL` 须能从 GitLab 服务器访问。
+
+在项目配置里填写构建步骤、产物路径，以及 DEV 的 SSH 目标、部署根目录和健康检查地址。React 静态站点可使用 `examples/react-dev`，SSH 目标的静态站点根目录应指向部署根目录下的 `current`。目标主机需要 `flock`、GNU tar、`sha256sum` 和支持 `mv -T` 的工具。配置了 systemd 服务时，部署用户还需能重启该服务。
+
+后台启动 `make outbox` 和 `make worker`，各进程都使用同一份平台 MySQL、Redis 和日志目录。Worker 主机需要 Git CLI、Docker CLI 和可访问的 Docker daemon。Compose 中只有 Worker 挂载 Docker socket，`DOCKER_GID` 可设为宿主 Docker socket 的组 ID。构建容器在 `BUILD_DOCKER_NETWORK` 指定的网络中运行。
+
+启用一个开发中迭代后，通过项目的 **DEV 部署** 页手动提交部署，或将包含独立一行 `[deploy dev]` 的提交经 MR 合并到 `dev`。Worker 会核对 GitLab 上的实际 DEV HEAD，防止部署已被新版本替代的提交。任务列表的 **查看日志** 支持实时查看构建、SSH 上传、切换、健康检查和恢复的输出。后台 Worker 同时把这些输出写到进程日志。

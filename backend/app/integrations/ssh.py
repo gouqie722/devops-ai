@@ -1,6 +1,8 @@
 """Credential import and SSH authentication with pinned server identity."""
 
 import hmac
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import asyncssh
 
@@ -28,6 +30,48 @@ class PinnedHostClient(asyncssh.SSHClient):
         return hmac.compare_digest(key.get_fingerprint("sha256"), self.fingerprint)
 
 
+@asynccontextmanager
+async def _pinned_connection(
+    host: str,
+    port: int,
+    username: str,
+    key: asyncssh.SSHKey,
+    fingerprint: str,
+) -> AsyncIterator[asyncssh.SSHClientConnection]:
+    async with asyncssh.connect(
+        host,
+        port,
+        username=username,
+        client_keys=[key],
+        known_hosts=((), (), (), (), (), (), ()),
+        x509_trusted_certs=None,
+        client_factory=lambda: PinnedHostClient(fingerprint),
+        config=None,
+        agent_path=None,
+        password_auth=False,
+        kbdint_auth=False,
+        gss_auth=False,
+        connect_timeout=8,
+        login_timeout=8,
+    ) as conn:
+        yield conn
+
+
+@asynccontextmanager
+async def open_pinned_connection(
+    host: str,
+    port: int,
+    username: str,
+    private_key: str,
+    passphrase: str | None,
+    fingerprint: str,
+) -> AsyncIterator[asyncssh.SSHClientConnection]:
+    async with _pinned_connection(
+        host, port, username, read_key(private_key, passphrase), fingerprint
+    ) as conn:
+        yield conn
+
+
 async def check_connection(
     host: str,
     port: int,
@@ -36,22 +80,7 @@ async def check_connection(
     fingerprint: str,
 ) -> None:
     try:
-        async with asyncssh.connect(
-            host,
-            port,
-            username=username,
-            client_keys=[key],
-            known_hosts=((), (), (), (), (), (), ()),
-            x509_trusted_certs=None,
-            client_factory=lambda: PinnedHostClient(fingerprint),
-            config=None,
-            agent_path=None,
-            password_auth=False,
-            kbdint_auth=False,
-            gss_auth=False,
-            connect_timeout=8,
-            login_timeout=8,
-        ):
+        async with _pinned_connection(host, port, username, key, fingerprint):
             pass
     except asyncssh.HostKeyNotVerifiable:
         raise AppError(422, "SSH_HOST_KEY_MISMATCH", "SSH 主机指纹不匹配") from None

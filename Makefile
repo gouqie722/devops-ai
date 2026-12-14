@@ -10,7 +10,7 @@ else
 BACKEND_PYTHON ?= .venv/bin/python
 endif
 
-.PHONY: dev migrate admin
+.PHONY: dev migrate admin worker outbox
 
 dev:
 	cd backend && "$(BACKEND_PYTHON)" -m uvicorn app.main:app --host "$(HOST)" --port "$(PORT)" --reload
@@ -20,3 +20,9 @@ migrate:
 
 admin:
 	cd backend && "$(BACKEND_PYTHON)" -m app.cli create-admin --username "$(ADMIN_USERNAME)"
+
+worker:
+	cd backend && "$(BACKEND_PYTHON)" -m app.worker worker
+
+outbox:
+	cd backend && "$(BACKEND_PYTHON)" -m app.worker outbox

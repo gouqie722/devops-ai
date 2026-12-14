@@ -148,3 +148,12 @@
 - `GET/POST /servers`、`PUT /servers/{id}` 和 `POST /servers/{id}/test` 限管理员。测试成功返回 204。新增要求 `private_key`，更新可留空保留原凭据。响应仅提供连接元数据和主机指纹。
 - `GET/POST /projects/{id}/iterations` 分页查询或创建迭代。FIX 必填 `source_iteration_id` 与 `fix_reason`，原迭代须属于同一项目且已上线。`GET /iterations/{id}` 查询详情及 `allowed_actions`，`POST /iterations/{id}/activate` 原子申请发布通道。
 - `POST /webhooks/gitlab/{project_id}` 使用项目独立的 `X-Gitlab-Token` 校验。接收固定环境的 MR 和 Push 事件，校验后去重入库并返回 202。MR 详情通过 `GET /merge-requests/{id}` 查询。
+
+## Phase 3 API
+
+管理员通过 `GET /gitlab/groups` 查询可见群组，通过 `POST /gitlab/groups` 创建群组或子群组，通过 `POST /gitlab/projects` 创建仓库。创建仓库成功后尝试导入，`project` 为空时通过 `repository_url` 继续导入，`import_error` 给出原因。
+
+- `POST /iterations/{id}/deployments` 创建同一迭代当前已经核验的 DEV HEAD 部署，返回 HTTP 202 和任务。
+- `GET /tasks` 提供分页任务列表，可用 `project_id` 筛选。`GET /tasks/{id}` 返回任务、构建步骤及部署状态。`POST /tasks/{id}/cancel` 请求在安全检查点取消。
+- `GET /tasks/{id}/logs?offset=0` 按字节偏移读取任务输出。`GET /tasks/{id}/events` 提供 SSE，客户端可使用 `Last-Event-ID` 接着读取。输出和状态分别以 `task.log` 和 `task.status` 事件发送。
+- `GET /projects/{id}/builds`、`GET /builds/{id}`、`GET /projects/{id}/artifacts`、`GET /artifacts/{id}` 用于查询构建和产物记录。所有读取按项目成员权限限制。

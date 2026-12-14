@@ -13,15 +13,19 @@ from app.models.delivery import (
     WebhookEvent,
 )
 from app.models.gitlab_settings import GITLAB_SETTINGS_ID, GitLabSettings
+from app.models.pipeline import Artifact, Build, Deployment, OutboxEvent, Task
 from app.models.project import Project, ProjectMember
 from app.models.user import User, UserRole
 
 __all__ = [
     "GITLAB_SETTINGS_ID",
+    "Artifact",
     "AuditLog",
     "AuditResult",
     "AuditSource",
     "Base",
+    "Build",
+    "Deployment",
     "Environment",
     "EnvironmentName",
     "GitLabSettings",
@@ -29,9 +33,11 @@ __all__ = [
     "IterationStatus",
     "IterationType",
     "MergeRequest",
+    "OutboxEvent",
     "Project",
     "ProjectMember",
     "Server",
+    "Task",
     "User",
     "UserRole",
     "WebhookEvent",

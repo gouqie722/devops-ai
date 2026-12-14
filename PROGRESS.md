@@ -6,7 +6,7 @@
 
 - Phase 1 — 工程初始化：**已完成**（Docker 与真实 GitLab 验证受环境阻塞，见下）。
 - Phase 2 — 项目与迭代：**代码已实现**。真实 MySQL 迁移与 GitLab/SSH 联调待验证。
-- 下一阶段：Phase 3 — CI/CD 最小闭环。先补齐 Phase 2 的外部服务验证。
+- Phase 3 — CI/CD 最小闭环已实现，测试 MySQL 已迁移。真实 GitLab、Docker、SSH 的端到端验证待环境具备后执行。
 
 ## 开发环境（实测）
 
@@ -131,6 +131,17 @@ SPEC 约定的 Windows + WSL2 + Docker 开发环境不具备。
 
 - 在仓库根目录新增 `Makefile` 并补充 `README.md`。默认目标 `dev` 使用项目虚拟环境启动 Uvicorn 并启用热重载。`migrate` 和 `admin` 分别提供数据库迁移和交互式管理员创建命令。
 - 用便携 GNU Make 4.4.1 验证三个目标的命令展开，在临时回环端口执行 `make dev PORT=0` 后，`/api/v1/health/live` 返回 200。管理员命令的帮助输出和 Alembic 离线 SQL 生成也已检查。
+
+## Phase 3 — CI/CD 最小闭环
+
+- DEV 部署通过 MySQL 任务、Outbox 和 Redis Streams 执行。Worker 支持租约、回收、有限重试、取消及远端状态核验。
+- 项目页可手动部署当前已核验的 DEV HEAD。Webhook 核验提交所属 MR 后，可按提交信息中独立一行的 `[deploy dev]` 自动触发。合并事件和 Push 补查使用同一去重路径。
+- Worker 通过 Git 检出、Docker 构建和校验归档生成产物，并经 SFTP 上传、校验和原子切换。构建、部署和恢复输出写入 Worker 终端及任务日志，由 SSE 支持实时查看和按位置重连。
+- 管理员可通过平台调用 GitLab API 创建群组、子群组及仓库。仓库创建成功后尝试导入，导入失败时可使用返回的地址重试。GitLab 原生 CI/CD 由用户停用，平台部署前只读核对状态。
+- 修复了 D 盘迁移后失效的后端虚拟环境启动器。开发配置包含用户给出的 GitLab 实例地址和本机任务文件目录。
+- 测试 MySQL 已从 `0002_phase2_projects` 升级到 `0003_phase3_cicd`。Alembic schema 检查及离线升降级 SQL 生成通过。Redis 8.12.2 已实测 XADD、XREADGROUP、XAUTOCLAIM 和 XACK。
+- 后端 Ruff、mypy、ASGI 路由冒烟检查通过，pytest 50 项通过，53 项依赖数据库清表的用例按配置跳过。前端 lint、类型检查、构建通过，Vitest 33 项通过。
+- GitLab HTTP 已响应，HTTPS 探测超时。实际 PAT API 调用、对真实 GitLab 的新建操作和 Webhook 回调未验证。当前环境无 Docker CLI，真实构建与 SSH 部署待部署环境及可达的回调地址具备后验证。
 
 ## 待确认事项
 

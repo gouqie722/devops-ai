@@ -2,7 +2,7 @@
 
  AI CI/CD 自动化部署平台（MVP）。业务与技术规范见 [`SPEC.md`](SPEC.md)，工程约束见 [`AGENTS.md`](AGENTS.md)，任务拆分见 [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md)，实际进度见 [`PROGRESS.md`](PROGRESS.md)。
 
-当前进度：**Phase 2 项目与迭代**已实现，测试 MySQL 授权与真实 GitLab/SSH 联调状态见 [PROGRESS.md](PROGRESS.md)。
+当前进度为 **Phase 3 DEV 构建部署闭环**。开发环境与真实 GitLab、Docker、SSH 的验证情况见 [PROGRESS.md](PROGRESS.md)。
 
 ## 目录
 
@@ -39,7 +39,9 @@ scripts/    本地开发辅助脚本
 
    已安装 GNU Make 且已创建 `backend/.venv` 时，可在仓库根目录执行 `make dev` 启动后端并启用热重载。首次初始化分别执行 `make migrate` 迁移数据库、`make admin` 创建管理员。
 
-4. 前端（另开终端）：
+4. DEV 部署（各开一个终端）：在已经迁移数据库、安装 Docker CLI 并可访问 Docker daemon 的环境运行 `make worker` 和 `make outbox`。本机开发可在根目录 `.env` 设置 `ARTIFACT_ROOT=../.data/artifacts`、`LOG_ROOT=../.data/logs`。配置方法见 [部署文档](docs/DEPLOYMENT.md)。
+
+5. 前端（另开终端）：
 
    ```powershell
    cd frontend

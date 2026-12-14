@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     log_root: str = "/data/logs"
     build_concurrency: int = Field(default=2, ge=1)
     deploy_concurrency: int = Field(default=1, ge=1)
+    build_docker_network: str = Field(default="bridge", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     control_concurrency: int = Field(default=1, ge=1)
     default_build_timeout_seconds: int = Field(default=1800, ge=1)
     agent_max_model_rounds: int = Field(default=8, ge=1)

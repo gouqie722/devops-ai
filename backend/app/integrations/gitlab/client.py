@@ -150,6 +150,15 @@ class GitLabClient:
             raise GitLabError(GitLabErrorKind.UNEXPECTED_RESPONSE, 200)
         return GitLabUser(id=user_id, username=username)
 
+    async def list_groups(self) -> list[dict[str, Any]]:
+        return await self._list("/groups", all_available="false")
+
+    async def create_group(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._object("POST", "/groups", payload=payload)
+
+    async def create_project(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._object("POST", "/projects", payload=payload)
+
     async def get_project(self, project: int | str) -> dict[str, Any]:
         return await self._object("GET", f"/projects/{quote(str(project), safe='')}")
 
@@ -197,6 +206,9 @@ class GitLabClient:
 
     async def get_merge_request(self, project: int, iid: int) -> dict[str, Any]:
         return await self._object("GET", f"/projects/{project}/merge_requests/{iid}")
+
+    async def list_merge_request_commits(self, project: int, iid: int) -> list[dict[str, Any]]:
+        return await self._list(f"/projects/{project}/merge_requests/{iid}/commits")
 
     async def list_merge_requests(self, project: int, **filters: Any) -> list[dict[str, Any]]:
         return await self._list(f"/projects/{project}/merge_requests", **filters)

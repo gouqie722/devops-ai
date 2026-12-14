@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router';
 import { errorMessage } from '../../api/client';
 import { delivery } from '../../api/delivery';
 import { useAuthStore } from '../../stores/auth';
+import { DevPipelinePanel } from './DevPipelinePanel';
 import { ProjectIterations, type Submit } from './ProjectIterations';
 import { ReadinessTag } from './ProjectsPage';
 import { BuildSetup, Initialization, ProjectEnvironments, ProjectMembers } from './ProjectSetup';
@@ -58,6 +59,7 @@ export function ProjectPage() {
       <Tabs key={projectId} items={[
         { key: 'iterations', label: '迭代', children: <ProjectIterations id={projectId} writable={admin || role === 'DEVELOPER'} submit={submit} pending={pending} /> },
         { key: 'environments', label: '环境', children: <ProjectEnvironments project={project} admin={admin} submit={submit} pending={pending} /> },
+        { key: 'dev-pipeline', label: 'DEV 部署', children: <DevPipelinePanel projectId={projectId} iterationId={project.active_iteration_id} writable={admin || role === 'DEVELOPER'} submit={submit} pending={pending} /> },
         ...(admin ? [
           { key: 'build', label: '构建', children: <BuildSetup project={project} submit={submit} pending={pending} /> },
           { key: 'initialize', label: '初始化', children: <Initialization project={project} submit={submit} pending={pending} /> },

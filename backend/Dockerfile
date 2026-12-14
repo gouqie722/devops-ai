@@ -1,5 +1,5 @@
 # DevOps AI API server (also used by the compose "migrate" service: `alembic upgrade head`).
-FROM python:3.15-slim
+FROM python:3.15-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -29,3 +29,13 @@ USER app
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+
+FROM base AS worker
+USER root
+COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+USER app
+CMD ["python", "-m", "app.worker", "worker"]
+
+FROM base AS api
