@@ -1,14 +1,11 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Card, Form, Input, Modal, Select, Table, Tag } from 'antd';
+import { Alert, Button, Card, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
+import { Link } from 'react-router';
 import { delivery } from '../../api/delivery';
 import { errorMessage } from '../../api/client';
-import type { Iteration, IterationInput, IterationStatus } from '../../types/delivery';
-
-const labels: Record<IterationStatus, string> = {
-  DEVELOPING: '开发中', WAITING_TEST: '待测试', TESTING: '测试中',
-  ACCEPTANCE: '验收中', RELEASED: '已上线', CANCELED: '已取消',
-};
+import type { Iteration, IterationInput } from '../../types/delivery';
+import { ITERATION_STATUS_LABELS } from '../../utils/labels';
 
 export type Submit = (request: () => Promise<unknown>, success?: string) => Promise<boolean>;
 
@@ -37,10 +34,13 @@ export function ProjectIterations({ id, writable, submit, pending }: {
           { title: '名称', dataIndex: 'name' },
           { title: '版本', dataIndex: 'version' },
           { title: '类型', dataIndex: 'type' },
-          { title: '状态', render: (_, row) => <Tag>{labels[row.status]}</Tag> },
+          { title: '状态', render: (_, row) => <Tag>{ITERATION_STATUS_LABELS[row.status]}</Tag> },
           { title: '发布通道', render: (_, row) => row.has_channel ? '已占用' : row.status === 'DEVELOPING' ? '等待发布通道' : '—' },
-          { title: '操作', render: (_, row) => row.allowed_actions.includes('activate') &&
-            <Button loading={pending} onClick={() => void submit(() => delivery.activate(row.id), '已占用发布通道')}>启用</Button> },
+          { title: '操作', render: (_, row) => <Space>
+            <Link to={`/iterations/${row.id}`}>详情</Link>
+            {row.allowed_actions.includes('activate') &&
+              <Button loading={pending} onClick={() => void submit(() => delivery.activate(row.id), '已占用发布通道')}>启用</Button>}
+          </Space> },
         ]}
         expandable={{ expandedRowRender: (row) => <div>
           <div>迭代 ID {row.id}</div>

@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from app.models import EnvironmentName, IterationStatus, IterationType
+from app.schemas.release import StageOut, ValidationOut
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 Sha = Annotated[str, StringConstraints(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
@@ -62,6 +63,7 @@ class ProjectOut(Output):
     blocked_reason: str | None
     release_baseline_sha: str | None
     current_production_commit_sha: str | None
+    current_production_artifact_id: uuid.UUID | None = None
     active_iteration_id: uuid.UUID | None
     gitlab_hook_id: int | None
 
@@ -109,6 +111,7 @@ class EnvironmentOut(Output):
     runtime_config: RuntimeConfig | None
     health_url: str | None
     current_commit_sha: str | None
+    current_artifact_id: uuid.UUID | None = None
 
 
 class ServerIn(Input):
@@ -152,8 +155,17 @@ class IterationOut(Output):
     base_commit_sha: str | None
     created_by: uuid.UUID
     created_at: datetime
+    candidate_revision: int = 0
+    candidate_commit_sha: str | None = None
+    candidate_artifact_id: uuid.UUID | None = None
+    released_commit_sha: str | None = None
+    released_artifact_id: uuid.UUID | None = None
+    released_at: datetime | None = None
     has_channel: bool = False
     allowed_actions: list[str] = Field(default_factory=list)
+    # Filled by the iteration detail endpoint (four environment stages).
+    stages: list[StageOut] = Field(default_factory=list)
+    validations: list[ValidationOut] = Field(default_factory=list)
 
 
 class MergeRequestOut(Output):

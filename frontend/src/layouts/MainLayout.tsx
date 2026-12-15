@@ -1,4 +1,7 @@
-import { CloudServerOutlined, DashboardOutlined, FolderOutlined, LogoutOutlined, SettingOutlined } from '@ant-design/icons';
+import {
+  AuditOutlined, CloudServerOutlined, DashboardOutlined, FolderOutlined, LogoutOutlined, SettingOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { App, Button, Layout, Menu, Space, Tag, Typography, type MenuProps } from 'antd';
 import { Outlet, useLocation, useNavigate } from 'react-router';
@@ -23,8 +26,10 @@ export function MainLayout() {
   const items: MenuProps['items'] = [
     { key: '/', icon: <DashboardOutlined />, label: '工作台' },
     { key: '/projects', icon: <FolderOutlined />, label: '项目' },
+    { key: '/tasks', icon: <UnorderedListOutlined />, label: '任务中心' },
     ...(user?.role === 'ADMIN'
       ? [
+          { key: '/approvals', icon: <AuditOutlined />, label: '生产审批' },
           { key: '/servers', icon: <CloudServerOutlined />, label: '服务器管理' },
           { key: '/settings', icon: <SettingOutlined />, label: '系统设置' },
         ]

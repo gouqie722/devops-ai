@@ -13,16 +13,20 @@ from app.core.trace import get_trace_id
 from app.integrations.gitlab.client import GitLabClient
 from app.models import (
     AuditResult,
+    Deployment,
+    DeploymentStatus,
     Environment,
     EnvironmentName,
     Iteration,
     IterationStatus,
     MergeRequest,
+    OperationType,
     Project,
+    TaskKind,
     User,
     UserRole,
 )
-from app.models.pipeline import OutboxEvent, Task
+from app.models.pipeline import OPEN_DEPLOYMENT, OutboxEvent, Task
 from app.schemas.delivery import BuildConfig
 from app.services import audit, authorization, gitlab_settings, repository
 from app.services.project import lock_project
@@ -125,11 +129,26 @@ async def enqueue(
     key = hashlib.sha256(
         f"{iteration_id}:{digest}:{previous.id if previous else 'initial'}".encode()
     ).hexdigest()
-    task = Task(
+    request = Deployment(
         id=uuid.uuid4(),
         project_id=project.id,
         iteration_id=iteration_id,
         environment_id=env.id,
+        operation_type=OperationType.NORMAL,
+        status=DeploymentStatus.DEPLOYING,
+        previous_artifact_id=env.current_artifact_id,
+        expected_commit_sha=sha,
+        requested_by=actor.id if actor else None,
+    )
+    session.add(request)
+    await session.flush()
+    task = Task(
+        id=uuid.uuid4(),
+        kind=TaskKind.DEV,
+        project_id=project.id,
+        iteration_id=iteration_id,
+        environment_id=env.id,
+        deployment_id=request.id,
         requested_by=actor.id if actor else None,
         commit_sha=sha,
         build_input_hash=digest,
@@ -200,8 +219,11 @@ async def cancel(session: AsyncSession, actor: User, task_id: uuid.UUID) -> Task
     await authorization.require_project_access(session, actor, task.project_id)
     await session.refresh(task, with_for_update=True)
     if task.status in ("PENDING", "QUEUED"):
-        task.status = "CANCELED"
-    elif task.status == "RUNNING" and task.stage != "ACTIVATE":
+        task.status, task.error_code = "CANCELED", "TASK_CANCELED"
+        request = await session.get(Deployment, task.deployment_id) if task.deployment_id else None
+        if request is not None and request.status in OPEN_DEPLOYMENT:
+            request.status, request.error_code = DeploymentStatus.CANCELED, "TASK_CANCELED"
+    elif task.status == "RUNNING" and task.stage not in ("ACTIVATE", "MERGE"):
         task.status = "CANCELING"
     elif task.status not in ("CANCELING", "CANCELED"):
         raise Conflict("TASK_NOT_CANCELABLE", "当前阶段不能安全地取消任务")

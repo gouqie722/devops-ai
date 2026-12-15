@@ -157,3 +157,58 @@
 - `GET /tasks` 提供分页任务列表，可用 `project_id` 筛选。`GET /tasks/{id}` 返回任务、构建步骤及部署状态。`POST /tasks/{id}/cancel` 请求在安全检查点取消。
 - `GET /tasks/{id}/logs?offset=0` 按字节偏移读取任务输出。`GET /tasks/{id}/events` 提供 SSE，客户端可使用 `Last-Event-ID` 接着读取。输出和状态分别以 `task.log` 和 `task.status` 事件发送。
 - `GET /projects/{id}/builds`、`GET /builds/{id}`、`GET /projects/{id}/artifacts`、`GET /artifacts/{id}` 用于查询构建和产物记录。所有读取按项目成员权限限制。
+
+## Phase 4 完整迭代发布
+
+阶段确认接口返回 `{iteration_id, iteration_status, candidate_revision, deployment_id, deployment_status, message}`，重复相同请求返回已有申请。需要 GitLab 或部署的操作返回 202，只表示申请已创建。
+
+| Method | Path | 角色 | 说明 |
+|---|---|---|---|
+| POST | `/iterations/{id}/complete-development` | ADMIN/DEVELOPER | 核验 dev HEAD = DEV 运行版本、DEV 健康、无在途任务；冻结候选并创建 TEST 晋级申请 |
+| POST | `/iterations/{id}/pass-test` | ADMIN/DEVELOPER | TESTING 且 TEST 运行候选产物；记录测试确认并创建 UAT 晋级申请 |
+| POST | `/iterations/{id}/reject-test` | ADMIN/DEVELOPER | `{"reason"}`，退回 DEVELOPING |
+| POST | `/iterations/{id}/pass-acceptance` | ADMIN/DEVELOPER | ACCEPTANCE 且 UAT 运行候选产物；记录验收确认 |
+| POST | `/iterations/{id}/reject-acceptance` | ADMIN/DEVELOPER | `{"reason"}`，退回 DEVELOPING |
+| POST | `/iterations/{id}/return-to-development` | ADMIN/DEVELOPER | `{"reason"}`；WAITING_TEST/TESTING/ACCEPTANCE 退回开发 |
+| POST | `/iterations/{id}/request-release` | ADMIN/DEVELOPER | 测试与验收确认有效时创建 PROD 申请（`AWAITING_APPROVAL`）及审批 |
+| POST | `/iterations/{id}/cancel` | ADMIN | `{"reason"}`；已进入环境分支时项目进入待协调 |
+| GET | `/iterations/{id}/deployments` | 成员 | 该迭代的部署申请（含审批、最新任务、MR） |
+| GET | `/deployments/{id}` | 成员 | 申请详情及全部执行任务 |
+| POST | `/deployments/{id}/approve` | ADMIN（非申请人） | 审批通过后执行 uat→master 晋级或生产回滚 |
+| POST | `/deployments/{id}/reject` | ADMIN（非申请人） | `{"reason"}` |
+| POST | `/deployments/{id}/retry` | ADMIN/DEVELOPER | 重试失败或已取消的 TEST/UAT/PROD 申请（复用同一产物，已合并的 MR 不重复合并） |
+| POST | `/merge-requests/{id}/merge` | ADMIN/DEVELOPER | 对等待合并的平台晋级 MR 立即重新检查并在 GitLab 允许时合并 |
+| POST | `/environments/{id}/rollback` | ADMIN/DEVELOPER | `{"artifact_id", "reason"}`；只能选该环境历史成功部署过的产物，PROD 需审批 |
+| POST | `/projects/{id}/reconcile` | ADMIN | `{"confirm": true, "reason"}`；核验后解除基线阻断 |
+
+- `GET /iterations/{id}` 额外返回候选字段、`stages`（四环境当前运行版本与当前候选的申请）、`validations` 和 `allowed_actions`。动作名：`activate`、`deploy_dev`、`complete_development`、`return_to_development`、`retry_test`、`pass_test`、`reject_test`、`retry_uat`、`pass_acceptance`、`reject_acceptance`、`request_release`、`approve_release`、`retry_prod`、`cancel`、`create_fix`。
+- 退回或取消会把待执行任务改为 CANCELED，把未完成申请改为 SUPERSEDED，审批改为 INVALIDATED，并给当前候选的确认写入失效时间；平台尽力关闭对应的 GitLab MR。有执行中或 UNKNOWN 任务时拒绝退回。master 已合并本候选但未上线时拒绝退回，须先协调基线。
+- 非生产回滚在该环境承载当前迭代验证时拒绝（TEST：WAITING_TEST 起；UAT：TESTING 起），需先退回开发。生产回滚成功后项目进入待协调状态，原迭代保持 RELEASED。
+- 协调条件：无未完成任务与申请；占用通道的迭代须为 DEVELOPING；master 代码树与实际生产版本一致（GitLab compare 无差异）；无活动迭代时四分支同一 Commit，有活动迭代时满足 master ⊑ uat ⊑ test ⊑ dev。通过后把 master HEAD 记为新的发布基线。
+- 主要错误码：`ITERATION_STATE_CONFLICT`、`RELEASE_CHANNEL_REQUIRED`、`PROJECT_BLOCKED`、`TASK_IN_PROGRESS`、`DEV_HEAD_NOT_DEPLOYED`、`DEV_UNHEALTHY`、`TEST_NOT_RUNNING_CANDIDATE`、`UAT_NOT_RUNNING_CANDIDATE`、`ACCEPTANCE_REQUIRED`、`SELF_APPROVAL_FORBIDDEN`（403）、`APPROVAL_INVALID`、`PRODUCTION_BRANCH_MERGED`、`ARTIFACT_NOT_DEPLOYED_HERE`、`ENVIRONMENT_IN_VALIDATION`、`PRODUCTION_TREE_MISMATCH`、`BRANCHES_NOT_ALIGNED`。
+- 任务（`GET /tasks`）新增 `kind` 与 `deployment_id`，运维回滚任务的 `iteration_id` 为空。
+
+## Phase 5 多语言与前端完善
+
+新增两个只读接口，供前端审批页和环境卡片使用：
+
+| Method | Path | 角色 | 说明 |
+|---|---|---|---|
+| GET | `/approvals?project_id=` | ADMIN | 待处理的生产审批（申请 `AWAITING_APPROVAL` 且审批 `PENDING`），含正式上线与生产回滚；`project_id` 可选；最多 100 条，按创建时间倒序 |
+| GET | `/environments/{id}/deployments` | 成员 | 该环境的部署历史（NORMAL 与 ROLLBACK，回滚的 `iteration_id` 为空）；最多 100 条，按创建时间倒序；环境不存在返回 404 |
+
+- `/approvals` 每项为 `DeploymentOut` 加上 `project_name`、`iteration_name`、`iteration_version`（回滚为 null）和 `allowed_actions`。当前用户为 ADMIN、审批为 PENDING 且不是申请人时，`allowed_actions` 为 `["approve","reject"]`，否则为空。审批操作仍用 `POST /deployments/{id}/approve` 与 `/reject`。
+- 前端回滚候选产物取自 `/environments/{id}/deployments` 中 `SUCCESS`、`artifact_id` 非空且不等于环境当前产物的记录，服务端 `POST /environments/{id}/rollback` 仍做最终校验。
+
+导入仓库时 `recommend_build` 给出的推荐构建模板：
+
+| 类型 | 识别 | 镜像 | 安装 / 构建 | 产物目录 |
+|---|---|---|---|---|
+| STATIC | `package.json` 且有 `index.html`/`vite.config.*`，或仅 `index.html` | `node:22` | 不变（`npm ci`/`npm install`，`npm run build`） | `dist` |
+| NODE | 其他 `package.json` | `node:22` | `npm ci`/`npm install`；`npm run build --if-present && npm prune --omit=dev && rm -rf node_modules/.bin` | `.` |
+| PYTHON | `requirements.txt` 或 `pyproject.toml` | `python:3.15` | `python -m pip wheel --wheel-dir wheelhouse -r requirements.txt`（或 `.`）；`python -m compileall -q .` | `.` |
+| JAVA（Maven） | `pom.xml` | `maven:3-eclipse-temurin-21` | `mvn -B package`，可执行 jar 复制为 `devops-dist/app.jar` | `devops-dist` |
+| JAVA（Gradle） | `build.gradle`/`build.gradle.kts` | `gradle:8-jdk21` | `gradle --no-daemon build`，排除 `-plain.jar` 后复制为 `devops-dist/app.jar` | `devops-dist` |
+
+- NODE 删除 `node_modules/.bin`，因为产物归档拒绝符号链接（`UNSAFE_ARTIFACT_ENTRY`）。
+- PYTHON 部署在解压校验之后、激活之前执行 Prepare 步骤：产物含 `wheelhouse/` 时，在新版本目录创建 `.venv` 并以 `--no-index --no-deps` 只安装产物内的 wheel，写入 `.devops-prepared` 标记保证重复执行幂等；没有 `wheelhouse/` 时跳过。Prepare 最长 600 秒，失败错误码 `RELEASE_PREPARE_FAILED`，`current` 不变。

@@ -34,8 +34,9 @@ async def remote(
     log: TaskLog,
     *,
     capture: bool = False,
+    time_limit: float = 45,
 ) -> str:
-    result = await conn.run("sh -ec " + Q(script), check=False, timeout=45)
+    result = await conn.run("sh -ec " + Q(script), check=False, timeout=time_limit)
     stdout = str(result.stdout or "")
     for line in (stdout + "\n" + str(result.stderr or "")).splitlines():
         await log.emit(line)
@@ -44,23 +45,50 @@ async def remote(
     return stdout.strip() if capture else ""
 
 
-async def healthy(url: str, log: TaskLog) -> bool:
+async def healthy(url: str, log: TaskLog | None, *, attempts: int = 3) -> bool:
     async with httpx.AsyncClient(timeout=4, follow_redirects=False, trust_env=False) as client:
-        for attempt in range(3):
+        for attempt in range(attempts):
             try:
                 status = (await client.get(url)).status_code
-                await log.emit(f"Health check: HTTP {status}")
+                if log:
+                    await log.emit(f"Health check: HTTP {status}")
                 if 200 <= status < 300:
                     return True
             except httpx.HTTPError:
-                await log.emit("Health check: connection failed")
-            if attempt < 2:
+                if log:
+                    await log.emit("Health check: connection failed")
+            if attempt < attempts - 1:
                 await asyncio.sleep(2)
     return False
 
 
 def restart_command(config: RuntimeConfig) -> str:
     return f"systemctl restart -- {Q(config.service_name)}" if config.service_name else ":"
+
+
+def prepare_command(config: RuntimeConfig, release: str) -> str | None:
+    """Adapter-specific release preparation before activation; only PYTHON needs one.
+
+    The Python venv is created offline from the wheels built into the artifact.
+    """
+    if config.adapter != "PYTHON":
+        return None
+    venv = release + "/.venv"
+    marker = release + "/.devops-prepared"
+    return "\n".join(
+        (
+            f"test -d {Q(release + '/wheelhouse')} || exit 0",
+            f"test -f {Q(marker)} && exit 0",
+            f"rm -rf -- {Q(venv)}",
+            f"python3 -m venv {Q(venv)}",
+            f"set -- {Q(release + '/wheelhouse')}/*.whl",
+            'if test -e "$1"; then',
+            f"  {Q(venv + '/bin/pip')} install --no-index --no-deps "
+            '--disable-pip-version-check "$@"',
+            "fi",
+            f": > {Q(marker)}",
+        )
+    )
 
 
 def activation(
@@ -113,7 +141,9 @@ async def deploy(
     health_url = environment.health_url
     if health_url is None:
         raise PipelineFailure("HEALTH_URL_MISSING")
-    restart = restart_command(RuntimeConfig.model_validate(environment.runtime_config))
+    runtime = RuntimeConfig.model_validate(environment.runtime_config)
+    restart = restart_command(runtime)
+    prepare = prepare_command(runtime, release)
     order = int(task.created_at.timestamp() * 1_000_000)
     activated = False
     try:
@@ -153,6 +183,12 @@ async def deploy(
                     ),
                     log,
                 )
+                if prepare is not None:
+                    await log.emit("Prepare release runtime", step="Prepare")
+                    try:
+                        await remote(conn, prepare, log, time_limit=600)
+                    except PipelineFailure:
+                        raise PipelineFailure("RELEASE_PREPARE_FAILED") from None
                 previous = await remote(
                     conn, f"readlink -- {Q(current)} || test ! -e {Q(current)}", log, capture=True
                 )
@@ -229,16 +265,15 @@ async def recover_previous(
         return False
 
 
-async def verify_activation(
+async def active_release(
     environment: Environment,
     server: Server,
     private_key: str,
     passphrase: str | None,
-    artifact: Artifact,
     log: TaskLog,
-) -> bool:
+) -> tuple[uuid.UUID, str] | None:
+    """The managed release that ``current`` points to, with the digest recorded at extraction."""
     root = root_path(environment)
-    expected = root + "/releases/" + str(artifact.id)
     async with open_pinned_connection(
         server.host,
         server.port,
@@ -250,9 +285,28 @@ async def verify_activation(
         current = await remote(
             conn, f"readlink -- {Q(root + '/current')} || true", log, capture=True
         )
-        if current != expected:
-            return False
+        path = PurePosixPath(current)
+        if not current or path.parent != PurePosixPath(root) / "releases":
+            return None
+        try:
+            release = uuid.UUID(path.name)
+        except ValueError:
+            return None
         digest = await remote(
-            conn, f"cat -- {Q(expected + '/.devops-artifact')}", log, capture=True
+            conn, f"cat -- {Q(current + '/.devops-artifact')} || true", log, capture=True
         )
-        return digest == artifact.sha256 and await healthy(environment.health_url or "", log)
+        return release, digest
+
+
+async def verify_activation(
+    environment: Environment,
+    server: Server,
+    private_key: str,
+    passphrase: str | None,
+    artifact: Artifact,
+    log: TaskLog,
+) -> bool:
+    found = await active_release(environment, server, private_key, passphrase, log)
+    return found == (artifact.id, artifact.sha256) and await healthy(
+        environment.health_url or "", log
+    )

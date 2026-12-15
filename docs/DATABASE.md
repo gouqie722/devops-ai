@@ -101,3 +101,21 @@ SPEC §16.1 中的其余列（project_type、build_config、active_iteration_id�
 - `environments` 对项目及环境名唯一，并对环境和分支映射设置数据库约束。
 - Webhook 只保留核验所需字段，对业务去重键设置唯一索引。MR 对 `(project_id, gitlab_mr_iid)` 唯一。
 - 项目 Webhook Secret 和服务器 SSH 凭据以绑定记录 ID 及用途的 AES-GCM 密文保存。
+
+## Phase 4 增量迁移
+
+`0004_phase4_release` 把 Phase 3 按任务记录的 `deployments` 改为 `deployment_attempts`（每次执行一行），`deployments` 改为部署申请（SPEC §16.1）。迁移为每个既有任务回填一条 DEV 申请，并把 `tasks.deployment_id`、`deployment_attempts.deployment_id` 指向它。
+
+| 表 / 列 | 说明 |
+|---|---|
+| `deployments` | 部署申请：环境、迭代（运维回滚为空）、产物、候选代次、`operation_type`（NORMAL/ROLLBACK）、状态、预期 Commit、申请人、原因、错误码 |
+| `deployment_attempts` | 一次执行：任务、产物、前一产物、远程目标快照、恢复结果；`task_id` 唯一 |
+| `tasks.kind`、`tasks.deployment_id` | 任务类型 DEV/PROMOTE/DEPLOY 与所属申请；`tasks.iteration_id` 改为可空 |
+| `iterations.candidate_*`、`released_*` | 冻结候选（`candidate_revision` 每次冻结加一）与上线事实 |
+| `projects.current_production_artifact_id` | 实际生产产物，与 `current_production_commit_sha` 一起以成功激活为准 |
+| `merge_requests.deployment_id` | 平台登记的环境晋级 MR |
+| `iteration_validations` | 测试/验收确认，绑定迭代、候选代次、Commit、产物、确认人；失效写 `invalidated_at` |
+| `approvals` | 生产上线/回滚审批，`deployment_id` 唯一；CHECK 约束 `approved_by <> requested_by` |
+| `released_iterations` | 每个迭代最多一行（主键 `released_iteration_id`），`deployment_id` 唯一；同时记录 Tag 名称与补偿状态 |
+
+部署申请状态：`AWAITING_APPROVAL`、`PENDING`、`WAITING_MERGE`、`DEPLOYING`、`SUCCESS`、`FAILED`、`UNKNOWN`、`REJECTED`、`SUPERSEDED`、`CANCELED`。审批状态：`PENDING`、`APPROVED`、`REJECTED`、`INVALIDATED`，过期由 `expires_at` 判断（默认 24 小时）。

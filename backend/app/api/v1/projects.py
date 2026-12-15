@@ -18,7 +18,8 @@ from app.schemas.delivery import (
     ProjectOut,
     ProjectUpdate,
 )
-from app.services import authorization, iteration, project
+from app.schemas.release import ReconcileIn, ReconcileOut
+from app.services import authorization, iteration, project, reconcile, release
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 Pagination = Annotated[PageParams, Query()]
@@ -118,7 +119,7 @@ async def iterations(
     user: CurrentUser,
     page: Pagination,
 ) -> Page[IterationOut]:
-    return await iteration.list_iterations(session, user, project_id, page)
+    return await release.list_iterations(session, user, project_id, page)
 
 
 @router.post("/{project_id}/iterations", status_code=201)
@@ -128,4 +129,16 @@ async def create_iteration(
     session: DbSession,
     user: CurrentUser,
 ) -> IterationOut:
-    return await iteration.create_iteration(session, user, project_id, body)
+    created = await iteration.create_iteration(session, user, project_id, body)
+    return await release.get_iteration(session, user, created.id)
+
+
+@router.post("/{project_id}/reconcile")
+async def reconcile_project(
+    project_id: uuid.UUID,
+    body: ReconcileIn,
+    session: DbSession,
+    user: AdminUser,
+    ctx: GitLabCtx,
+) -> ReconcileOut:
+    return await reconcile.reconcile(session, user, ctx, project_id, body)

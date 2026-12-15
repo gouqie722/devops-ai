@@ -107,6 +107,7 @@ class GitLabClient:
             kind = {
                 404: GitLabErrorKind.NOT_FOUND,
                 405: GitLabErrorKind.CONFLICT,
+                406: GitLabErrorKind.CONFLICT,
                 409: GitLabErrorKind.CONFLICT,
                 422: GitLabErrorKind.CONFLICT,
                 429: GitLabErrorKind.RATE_LIMITED,
@@ -238,6 +239,37 @@ class GitLabClient:
             f"/projects/{project}/merge_requests/{iid}/merge",
             payload={"sha": sha, "squash": False, "should_remove_source_branch": False},
         )
+
+    async def close_merge_request(self, project: int, iid: int) -> dict[str, Any]:
+        return await self._object(
+            "PUT",
+            f"/projects/{project}/merge_requests/{iid}",
+            payload={"state_event": "close"},
+        )
+
+    async def same_tree(self, project: int, first: str, second: str) -> bool:
+        """True when the two commits have identical file trees (direct diff is empty)."""
+        if first == second:
+            return True
+        data = await self._object(
+            "GET",
+            f"/projects/{project}/repository/compare",
+            params={"from": first, "to": second, "straight": "true"},
+        )
+        diffs = data.get("diffs")
+        if not isinstance(diffs, list):
+            raise GitLabError(GitLabErrorKind.UNEXPECTED_RESPONSE)
+        return not diffs
+
+    async def get_tag(self, project: int, name: str) -> dict[str, Any] | None:
+        try:
+            return await self._object(
+                "GET", f"/projects/{project}/repository/tags/{quote(name, safe='')}"
+            )
+        except GitLabError as exc:
+            if exc.kind == GitLabErrorKind.NOT_FOUND:
+                return None
+            raise
 
     async def list_hooks(self, project: int) -> list[dict[str, Any]]:
         return await self._list(f"/projects/{project}/hooks")

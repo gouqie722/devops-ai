@@ -135,33 +135,45 @@ async def repository_checks(
 def recommend_build(tree: list[dict[str, Any]]) -> tuple[ProjectType | None, BuildConfig | None]:
     names = {item.get("name") for item in tree if item.get("type") == "blob"}
     if "package.json" in names:
-        static = bool({"index.html", "vite.config.ts", "vite.config.js"} & names)
-        return ("STATIC" if static else "NODE"), BuildConfig(
+        install = "npm ci" if "package-lock.json" in names else "npm install"
+        if {"index.html", "vite.config.ts", "vite.config.js"} & names:
+            return "STATIC", BuildConfig(
+                image="node:22",
+                install_command=install,
+                build_command="npm run build",
+                artifact_path="dist",
+            )
+        # Ship production dependencies only; .bin symlinks are rejected by the archiver.
+        return "NODE", BuildConfig(
             image="node:22",
-            install_command="npm ci" if "package-lock.json" in names else "npm install",
-            build_command="npm run build",
-            artifact_path="dist",
+            install_command=install,
+            build_command="npm run build --if-present && npm prune --omit=dev"
+            " && rm -rf node_modules/.bin",
+            artifact_path=".",
         )
     if "pyproject.toml" in names or "requirements.txt" in names:
+        # Wheels are installed offline into a release venv on the target (deploy Prepare step).
         return "PYTHON", BuildConfig(
             image="python:3.15",
-            build_command="python -m compileall .",
-            artifact_path=".",
-            install_command="pip install -r requirements.txt"
+            install_command="python -m pip wheel --wheel-dir wheelhouse -r requirements.txt"
             if "requirements.txt" in names
-            else "pip install .",
+            else "python -m pip wheel --wheel-dir wheelhouse .",
+            build_command="python -m compileall -q .",
+            artifact_path=".",
         )
     if "pom.xml" in names:
         return "JAVA", BuildConfig(
             image="maven:3-eclipse-temurin-21",
-            build_command="mvn package",
-            artifact_path="target",
+            build_command="mvn -B package && mkdir -p devops-dist"
+            " && cp target/*.jar devops-dist/app.jar",
+            artifact_path="devops-dist",
         )
     if "build.gradle" in names or "build.gradle.kts" in names:
         return "JAVA", BuildConfig(
             image="gradle:8-jdk21",
-            build_command="gradle build",
-            artifact_path="build/libs",
+            build_command="gradle --no-daemon build && mkdir -p devops-dist"
+            " && cp $(ls build/libs/*.jar | grep -v -- -plain.jar) devops-dist/app.jar",
+            artifact_path="devops-dist",
         )
     if "index.html" in names:
         return "STATIC", BuildConfig(

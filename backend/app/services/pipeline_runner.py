@@ -1,12 +1,13 @@
-"""Execute a leased task and finalize build and deployment records."""
+"""Run a leased task with heartbeats; DEV build-and-deploy execution."""
 
 import asyncio
 import contextlib
 import uuid
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from typing import Any
 
-import asyncssh
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,9 +18,9 @@ from app.core.task_logs import TaskLog
 from app.integrations import build_runner, dev_deploy
 from app.integrations.build_runner import PipelineFailure
 from app.integrations.gitlab.client import GitLabClient
-from app.models import Environment, Server
-from app.models.pipeline import Artifact, Build, Deployment, Task
-from app.services import dev_pipeline, gitlab_settings, project, repository, task_queue
+from app.models import Deployment, Environment, Server
+from app.models.pipeline import Artifact, Build, DeploymentAttempt, Task
+from app.services import dev_pipeline, gitlab_settings, project, release, repository, task_queue
 from app.services.servers import _server_purpose
 
 Factory = async_sessionmaker[AsyncSession]
@@ -29,6 +30,10 @@ Factory = async_sessionmaker[AsyncSession]
 class PipelineLimits:
     build: asyncio.Semaphore
     deploy: asyncio.Semaphore
+    control: asyncio.Semaphore
+
+
+Executor = Callable[[Factory, Settings, Task, TaskLog, PipelineLimits], Coroutine[Any, Any, None]]
 
 
 def credentials(cipher: CredentialCipher, server: Server) -> tuple[str, str | None]:
@@ -65,14 +70,35 @@ async def require_lease(session: AsyncSession, task_id: uuid.UUID, token: uuid.U
 
 
 async def heartbeat(factory: Factory, task: Task) -> None:
+    """Extend the lease; returns quietly once the executor itself released the lease."""
     while True:
         await asyncio.sleep(3)
         async with factory() as session:
-            row = await require_lease(session, task.id, task.lease_token)
+            try:
+                row = await require_lease(session, task.id, task.lease_token)
+            except PipelineFailure:
+                current = await session.get(Task, task.id, populate_existing=True)
+                if (
+                    current is not None
+                    and current.lease_token is None
+                    and current.status not in ("RUNNING", "CANCELING")
+                ):
+                    return
+                raise
             if row.status == "CANCELING":
                 raise PipelineFailure("TASK_CANCELED")
             row.lease_until = datetime.now(UTC) + task_queue.LEASE
             await session.commit()
+
+
+async def set_stage(factory: Factory, task: Task, stage: str) -> Task:
+    async with factory() as session:
+        row = await require_lease(session, task.id, task.lease_token)
+        if row.status == "CANCELING":
+            raise PipelineFailure("TASK_CANCELED")
+        row.stage = stage
+        await session.commit()
+        return row
 
 
 async def rejected_or_failed(factory: Factory, task: Task, failure: PipelineFailure) -> str:
@@ -83,14 +109,15 @@ async def rejected_or_failed(factory: Factory, task: Task, failure: PipelineFail
         except PipelineFailure:
             return "LEASE_LOST"
         build = await session.scalar(select(Build).where(Build.task_id == row.id))
-        deployment = await session.scalar(select(Deployment).where(Deployment.task_id == row.id))
+        attempt = await session.scalar(
+            select(DeploymentAttempt).where(DeploymentAttempt.task_id == row.id)
+        )
         row.error_code = failure.code
         if failure.uncertain or (
             row.stage == "ACTIVATE" and failure.code != "DEPLOY_FAILED_ROLLED_BACK"
         ):
             row.status = "UNKNOWN"
-            owner.blocked_reason = "DEV 部署状态待核验"
-            owner.readiness_status = "BLOCKED"
+            await task_queue.block_unknown(session, owner, row)
         elif row.status == "CANCELING" or failure.code in ("TASK_CANCELED", "DEV_SUPERSEDED"):
             row.status = "CANCELED"
         elif failure.retryable and row.attempts < task_queue.MAX_ATTEMPTS:
@@ -101,12 +128,17 @@ async def rejected_or_failed(factory: Factory, task: Task, failure: PipelineFail
             build.status = row.status
             if build.steps and build.steps[-1]["status"] == "RUNNING":
                 build.steps = [*build.steps[:-1], {**build.steps[-1], "status": row.status}]
-        if deployment and deployment.status == "RUNNING":
-            deployment.status = row.status
+        if attempt and attempt.status == "RUNNING":
+            attempt.status = row.status
             if failure.code == "DEPLOY_FAILED_ROLLED_BACK":
-                deployment.recovery_result = "ROLLED_BACK"
+                attempt.recovery_result = "ROLLED_BACK"
         row.lease_token = None
         row.lease_until = None
+        await release.sync_request(session, row)
+        if failure.code == "DEPLOY_FAILED_ROLLED_BACK" and row.deployment_id:
+            request = await session.get(Deployment, row.deployment_id)
+            if request is not None:
+                request.recovery_result = "ROLLED_BACK"
         await session.commit()
         return row.status
 
@@ -125,11 +157,14 @@ async def execute(
     log: TaskLog,
     limits: PipelineLimits,
 ) -> None:
+    if task.iteration_id is None or task.deployment_id is None:
+        raise PipelineFailure("DEV_TASK_INVALID")
+    iteration_id, request_id = task.iteration_id, task.deployment_id
     cipher = CredentialCipher(settings.encryption_key_bytes)
     ctx = gitlab_settings.GitLabContext(settings.gitlab_base_url, cipher)
     async with factory() as session:
         owner = await project.lock_project(session, task.project_id)
-        env = await dev_pipeline.load_dev_target(session, owner, task.iteration_id)
+        env = await dev_pipeline.load_dev_target(session, owner, iteration_id)
         server = await session.get(Server, env.server_id)
         if server is None:
             raise PipelineFailure("DEV_SERVER_MISSING")
@@ -205,16 +240,25 @@ async def execute(
             raise PipelineFailure("BUILD_RECORD_MISSING")
         record.artifact_id, record.status = artifact.id, "SUCCESS"
         row.artifact_id, row.stage = artifact.id, "PREPARE"
-        deployment = await session.scalar(select(Deployment).where(Deployment.task_id == task.id))
-        if deployment is None:
-            deployment = Deployment(task_id=task.id, artifact_id=artifact.id, status="RUNNING")
-            session.add(deployment)
+        request = await session.get(Deployment, request_id)
+        if request is None:
+            raise PipelineFailure("DEPLOYMENT_RECORD_MISSING")
+        request.artifact_id = artifact.id
+        request.previous_artifact_id = env.current_artifact_id
+        attempt = await session.scalar(
+            select(DeploymentAttempt).where(DeploymentAttempt.task_id == task.id)
+        )
+        if attempt is None:
+            attempt = DeploymentAttempt(
+                task_id=task.id, deployment_id=request_id, artifact_id=artifact.id, status="RUNNING"
+            )
+            session.add(attempt)
         else:
-            deployment.artifact_id, deployment.status = artifact.id, "RUNNING"
-        deployment.target_snapshot = snapshot
-        deployment.previous_artifact_id = env.current_artifact_id
+            attempt.artifact_id, attempt.status = artifact.id, "RUNNING"
+        attempt.target_snapshot = snapshot
+        attempt.previous_artifact_id = env.current_artifact_id
         await session.commit()
-        deployment_id = deployment.id
+        attempt_id = attempt.id
 
     async def before_activate() -> None:
         await ensure_head(gitlab, owner.gitlab_project_id, task.commit_sha)
@@ -223,9 +267,7 @@ async def execute(
             row = await require_lease(session, task.id, task.lease_token)
             if row.status == "CANCELING":
                 raise PipelineFailure("TASK_CANCELED")
-            current_env = await dev_pipeline.load_dev_target(
-                session, current_owner, task.iteration_id
-            )
+            current_env = await dev_pipeline.load_dev_target(session, current_owner, iteration_id)
             current_server = await session.get(
                 Server, current_env.server_id, populate_existing=True
             )
@@ -252,31 +294,38 @@ async def execute(
             before_activate,
         )
     async with factory() as session:
-        await project.lock_project(session, task.project_id)
+        current_owner = await project.lock_project(session, task.project_id)
         row = await require_lease(session, task.id, task.lease_token)
         current = await session.get(Environment, env.id)
-        deployment = await session.get(Deployment, deployment_id)
-        if current is None or deployment is None:
+        request = await session.get(Deployment, request_id)
+        attempt = await session.get(DeploymentAttempt, attempt_id)
+        if current is None or request is None or attempt is None:
             raise PipelineFailure("DEPLOY_RECORD_MISSING", uncertain=True)
-        current.current_commit_sha, current.current_artifact_id = task.commit_sha, artifact.id
-        deployment.status = "SUCCESS"
+        await release.record_success(session, current_owner, request, attempt, current, artifact)
         row.status, row.stage = "SUCCESS", "COMPLETE"
         row.lease_token, row.lease_until = None, None
         await session.commit()
     await log.emit("DEV deployment successful", event="task.completed", status="SUCCESS")
 
 
-async def run(factory: Factory, settings: Settings, task: Task, limits: PipelineLimits) -> None:
+async def run(
+    factory: Factory,
+    settings: Settings,
+    task: Task,
+    limits: PipelineLimits,
+    executor: Executor,
+) -> None:
     log = TaskLog(settings.log_root, task.id)
-    await log.emit(f"DEV task attempt {task.attempts}", event="task.status", status="RUNNING")
-    running = asyncio.create_task(execute(factory, settings, task, log, limits))
+    await log.emit(
+        f"{task.kind} task attempt {task.attempts}", event="task.status", status="RUNNING"
+    )
+    running = asyncio.create_task(executor(factory, settings, task, log, limits))
     ticking = asyncio.create_task(heartbeat(factory, task))
     try:
         done, _ = await asyncio.wait((running, ticking), return_when=asyncio.FIRST_COMPLETED)
-        if running in done:
-            await running
-        else:
-            await ticking
+        if running not in done:
+            await ticking  # raises when the lease was lost or the task is being canceled
+        await running
     except Exception as exc:
         if not running.done():
             running.cancel()
@@ -295,67 +344,3 @@ async def run(factory: Factory, settings: Settings, task: Task, limits: Pipeline
             if not job.done():
                 job.cancel()
         await asyncio.gather(running, ticking, return_exceptions=True)
-
-
-async def reconcile_unknown(factory: Factory, settings: Settings) -> None:
-    """Confirm a healthy, exact remote release after an interrupted activation."""
-    cutoff = datetime.now(UTC) - timedelta(seconds=45)
-    async with factory() as session:
-        candidates = list(
-            await session.scalars(
-                select(Task.id)
-                .where(Task.status == "UNKNOWN", Task.updated_at < cutoff)
-                .order_by(Task.updated_at)
-                .limit(3)
-            )
-        )
-    for task_id in candidates:
-        with contextlib.suppress(AppError, PipelineFailure, OSError, TimeoutError, asyncssh.Error):
-            await reconcile_one(factory, settings, task_id)
-
-
-async def reconcile_one(factory: Factory, settings: Settings, task_id: uuid.UUID) -> None:
-    async with factory() as session:
-        task = await session.get(Task, task_id)
-        if task is None or task.status != "UNKNOWN" or task.artifact_id is None:
-            return
-        task.updated_at = datetime.now(UTC)
-        env = await session.get(Environment, task.environment_id)
-        artifact = await session.get(Artifact, task.artifact_id)
-        deployment = await session.scalar(select(Deployment).where(Deployment.task_id == task_id))
-        server = await session.get(Server, env.server_id) if env and env.server_id else None
-        await session.commit()
-        if not env or not artifact or not deployment or not server:
-            return
-        if target_snapshot(env, server) != deployment.target_snapshot:
-            return
-    log = TaskLog(settings.log_root, task_id)
-    cipher = CredentialCipher(settings.encryption_key_bytes)
-    key, passphrase = credentials(cipher, server)
-    if not await dev_deploy.verify_activation(env, server, key, passphrase, artifact, log):
-        return
-    async with factory() as session:
-        owner = await project.lock_project(session, task.project_id)
-        found = await session.get(Task, task_id, with_for_update=True)
-        current = await session.get(Environment, env.id)
-        current_server = await session.get(Server, server.id)
-        stored_deploy = await session.get(Deployment, deployment.id)
-        if (
-            found is None
-            or found.status != "UNKNOWN"
-            or current is None
-            or current_server is None
-            or stored_deploy is None
-            or target_snapshot(current, current_server) != stored_deploy.target_snapshot
-        ):
-            return
-        found.status, found.stage, found.error_code = "SUCCESS", "COMPLETE", None
-        current.current_commit_sha, current.current_artifact_id = task.commit_sha, artifact.id
-        stored_deploy.status, stored_deploy.recovery_result = "SUCCESS", "REMOTE_VERIFIED"
-        if owner.blocked_reason == "DEV 部署状态待核验":
-            owner.blocked_reason = None
-            project.refresh_readiness(owner, await project.list_environments(session, owner.id))
-        await session.commit()
-    await log.emit(
-        "DEV release recovered by remote verification", event="task.completed", status="SUCCESS"
-    )

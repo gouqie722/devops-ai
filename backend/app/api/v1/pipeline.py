@@ -16,8 +16,8 @@ from app.api.deps import CurrentUser, DbSession, SettingsDep
 from app.api.v1.settings_gitlab import GitLabCtx
 from app.core.errors import NotFound
 from app.core.task_logs import read_events
-from app.models import Iteration, ProjectMember, User, UserRole
-from app.models.pipeline import Artifact, Build, Deployment, Task
+from app.models import ProjectMember, User, UserRole
+from app.models.pipeline import Artifact, Build, DeploymentAttempt, Task
 from app.services import authorization, dev_pipeline
 
 router = APIRouter(tags=["cicd"])
@@ -29,7 +29,9 @@ class TaskOut(BaseModel):
 
     id: uuid.UUID
     project_id: uuid.UUID
-    iteration_id: uuid.UUID
+    iteration_id: uuid.UUID | None
+    deployment_id: uuid.UUID | None
+    kind: str
     commit_sha: str
     status: str
     stage: str | None
@@ -85,12 +87,19 @@ async def tasks(
 async def task_details(task_id: uuid.UUID, session: DbSession, user: CurrentUser) -> dict[str, Any]:
     task = await authorized_task(session, user, task_id)
     build = await session.scalar(select(Build).where(Build.task_id == task.id))
-    deploy = await session.scalar(select(Deployment).where(Deployment.task_id == task.id))
+    attempt = await session.scalar(
+        select(DeploymentAttempt).where(DeploymentAttempt.task_id == task.id)
+    )
     return {
         **TaskOut.model_validate(task).model_dump(mode="json"),
         "build": {"id": build.id, "status": build.status, "steps": build.steps} if build else None,
-        "deployment": {"id": deploy.id, "status": deploy.status, "recovery": deploy.recovery_result}
-        if deploy
+        "deployment": {
+            "id": attempt.deployment_id,
+            "attempt_id": attempt.id,
+            "status": attempt.status,
+            "recovery": attempt.recovery_result,
+        }
+        if attempt
         else None,
     }
 
@@ -231,29 +240,3 @@ async def get_build(build_id: uuid.UUID, session: DbSession, user: CurrentUser) 
         "steps": row.steps,
         "artifact_id": row.artifact_id,
     }
-
-
-@router.get("/iterations/{iteration_id}/deployments")
-async def iteration_deployments(
-    iteration_id: uuid.UUID,
-    session: DbSession,
-    user: CurrentUser,
-) -> list[dict[str, Any]]:
-    iteration = await session.get(Iteration, iteration_id)
-    if iteration is None:
-        raise NotFound("迭代不存在")
-    await authorization.require_project_access(session, user, iteration.project_id)
-    rows = await session.execute(
-        select(Task, Deployment)
-        .outerjoin(Deployment, Deployment.task_id == Task.id)
-        .where(Task.iteration_id == iteration_id)
-        .order_by(Task.created_at.desc())
-        .limit(100)
-    )
-    return [
-        {
-            **TaskOut.model_validate(row).model_dump(mode="json"),
-            "deployment_id": deployed.id if deployed else None,
-        }
-        for row, deployed in rows
-    ]

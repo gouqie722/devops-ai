@@ -1,6 +1,5 @@
 import uuid
 
-from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +13,6 @@ from app.models import (
     User,
     UserRole,
 )
-from app.schemas.common import Page, PageParams
 from app.schemas.delivery import IterationIn, IterationOut
 from app.services import audit, authorization
 from app.services.project import lock_project
@@ -31,28 +29,6 @@ def view(iteration: Iteration, project: Project, actor: User) -> IterationOut:
     ):
         response.allowed_actions.append("activate")
     return response
-
-
-async def list_iterations(
-    session: AsyncSession,
-    actor: User,
-    project_id: uuid.UUID,
-    page: PageParams,
-) -> Page[IterationOut]:
-    project = await authorization.require_project_access(session, actor, project_id)
-    query = select(Iteration).where(Iteration.project_id == project_id)
-    total = await session.scalar(select(func.count()).select_from(query.subquery()))
-    rows = await session.scalars(
-        query.order_by(Iteration.created_at.desc(), Iteration.id)
-        .offset(page.offset)
-        .limit(page.page_size)
-    )
-    return Page(
-        items=[view(row, project, actor) for row in rows],
-        total=total or 0,
-        page=page.page,
-        page_size=page.page_size,
-    )
 
 
 async def get_iteration(

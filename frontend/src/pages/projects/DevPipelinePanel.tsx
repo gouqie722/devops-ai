@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Card, Space, Table, Tag, Typography } from 'antd';
-import { API_BASE, errorMessage, request } from '../../api/client';
+import { errorMessage, request } from '../../api/client';
+import { TaskLogViewer } from '../../components/TaskLogViewer';
 import type { Submit } from './ProjectIterations';
 
 interface Task {
@@ -15,43 +16,7 @@ interface Task {
 }
 
 const TERMINAL = new Set(['SUCCESS', 'FAILED', 'CANCELED', 'UNKNOWN']);
-const OUTPUT_EVENTS = ['task.log', 'task.step.started', 'task.step.completed', 'task.completed', 'task.failed'];
 const taskPath = (id: string) => '/tasks/' + encodeURIComponent(id);
-
-function TaskOutput({ task }: { task: Task }) {
-  const [lines, setLines] = useState<string[]>([]);
-  const [status, setStatus] = useState(task.status);
-  const [reconnecting, setReconnecting] = useState(false);
-
-  useEffect(() => {
-    const stream = new EventSource(API_BASE + taskPath(task.id) + '/events');
-    const showOutput = (event: Event) => {
-      const payload = JSON.parse((event as MessageEvent<string>).data) as { message: string; time: string };
-      setLines((old) => [...old.slice(-799), '[' + payload.time + '] ' + payload.message]);
-    };
-    OUTPUT_EVENTS.forEach((name) => stream.addEventListener(name, showOutput));
-    stream.addEventListener('task.status', (event: MessageEvent<string>) => {
-      const payload = JSON.parse(event.data) as { status: string };
-      setStatus(payload.status);
-    });
-    stream.onopen = () => setReconnecting(false);
-    stream.onerror = () => setReconnecting(true);
-    stream.addEventListener('task.closed', () => stream.close());
-    return () => stream.close();
-  }, [task.id]);
-
-  return (
-    <Card size="small" title="构建与部署输出" extra={<Tag>{status}</Tag>}>
-      {reconnecting && <Alert type="info" showIcon message="日志连接中断，正在重连" />}
-      <pre role="log" aria-label="构建与部署输出" style={{
-        maxHeight: 360, overflow: 'auto', margin: 0, padding: 12, borderRadius: 6,
-        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: '#111927', color: '#e1e8f0',
-      }}>
-        {lines.length ? lines.join('\n') : '等待任务输出…'}
-      </pre>
-    </Card>
-  );
-}
 
 export function DevPipelinePanel({
   projectId, iterationId, writable, submit, pending,
@@ -111,7 +76,7 @@ export function DevPipelinePanel({
           ]}
         />
       </Card>
-      {selection && <TaskOutput key={selection.id} task={selection} />}
+      {selection && <TaskLogViewer key={selection.id} taskId={selection.id} initialStatus={selection.status} />}
     </Space>
   );
 }

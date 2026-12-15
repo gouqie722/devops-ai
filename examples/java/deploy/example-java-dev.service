@@ -1,0 +1,14 @@
+[Unit]
+Description=DevOps AI Java example (DEV)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/apps/example-java/dev/current
+Environment=HOST=0.0.0.0
+Environment=PORT=8103
+ExecStart=/usr/bin/java -jar /opt/apps/example-java/dev/current/app.jar
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

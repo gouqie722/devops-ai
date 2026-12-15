@@ -40,6 +40,9 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     blocked_reason: Mapped[str | None] = mapped_column(String(255))
     release_baseline_sha: Mapped[str | None] = mapped_column(String(64))
     current_production_commit_sha: Mapped[str | None] = mapped_column(String(64))
+    current_production_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("artifacts.id", use_alter=True)
+    )
     encrypted_webhook_secret: Mapped[str | None] = mapped_column(Text)
     gitlab_hook_id: Mapped[int | None] = mapped_column(BigInteger)
 

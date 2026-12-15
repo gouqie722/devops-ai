@@ -117,11 +117,30 @@ async def db(app: Any) -> AsyncIterator[Any]:
     from sqlalchemy import text
 
     async with app.state.engine.begin() as conn:
-        await conn.execute(text("UPDATE projects SET active_iteration_id = NULL"))
+        await conn.execute(
+            text(
+                "UPDATE projects SET active_iteration_id = NULL, "
+                "current_production_artifact_id = NULL"
+            )
+        )
         await conn.execute(text("UPDATE environments SET current_artifact_id = NULL"))
-        for table in ("deployments", "builds", "outbox_events", "tasks", "artifacts"):
-            await conn.execute(text(f"DELETE FROM `{table}`"))  # noqa: S608 - fixed names
-        for table in ("webhook_events", "merge_requests", "environments"):
+        await conn.execute(
+            text("UPDATE iterations SET candidate_artifact_id = NULL, released_artifact_id = NULL")
+        )
+        for table in (
+            "released_iterations",
+            "approvals",
+            "iteration_validations",
+            "deployment_attempts",
+            "builds",
+            "outbox_events",
+            "merge_requests",
+            "tasks",
+            "deployments",
+            "artifacts",
+            "webhook_events",
+            "environments",
+        ):
             await conn.execute(text(f"DELETE FROM `{table}`"))  # noqa: S608 - fixed names
         # FIX rows reference their original release through a restrictive self FK.
         while (

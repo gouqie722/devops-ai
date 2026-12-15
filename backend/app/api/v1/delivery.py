@@ -16,7 +16,7 @@ from app.schemas.delivery import (
     ServerIn,
     ServerOut,
 )
-from app.services import iteration, servers, webhooks
+from app.services import iteration, release, servers, webhooks
 
 router = APIRouter(tags=["delivery"])
 CipherDep = Annotated[CredentialCipher, Depends(get_cipher)]
@@ -26,13 +26,13 @@ CipherDep = Annotated[CredentialCipher, Depends(get_cipher)]
 async def get_iteration(
     iteration_id: uuid.UUID, session: DbSession, user: CurrentUser
 ) -> IterationOut:
-    row, project = await iteration.get_iteration(session, user, iteration_id)
-    return iteration.view(row, project, user)
+    return await release.get_iteration(session, user, iteration_id)
 
 
 @router.post("/iterations/{iteration_id}/activate")
 async def activate(iteration_id: uuid.UUID, session: DbSession, user: CurrentUser) -> IterationOut:
-    return await iteration.activate(session, user, iteration_id)
+    await iteration.activate(session, user, iteration_id)
+    return await release.get_iteration(session, user, iteration_id)
 
 
 @router.get("/merge-requests/{mr_id}")

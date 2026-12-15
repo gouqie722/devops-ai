@@ -1,0 +1,15 @@
+[Unit]
+Description=DevOps AI Node example (DEV)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/apps/example-node/dev/current
+Environment=HOST=0.0.0.0
+Environment=PORT=8102
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/apps/example-node/dev/current/server.js
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

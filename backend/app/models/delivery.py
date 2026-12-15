@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
@@ -8,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     Enum,
     ForeignKey,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -124,6 +126,17 @@ class Iteration(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     fix_reason: Mapped[str | None] = mapped_column(Text)
     base_commit_sha: Mapped[str | None] = mapped_column(String(64))
     created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    # Frozen candidate; every freeze increments the revision so old confirmations expire.
+    candidate_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    candidate_commit_sha: Mapped[str | None] = mapped_column(String(64))
+    candidate_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("artifacts.id", use_alter=True)
+    )
+    released_commit_sha: Mapped[str | None] = mapped_column(String(64))
+    released_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("artifacts.id", use_alter=True)
+    )
+    released_at: Mapped[datetime | None]
 
 
 class MergeRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -140,6 +153,10 @@ class MergeRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     merged_commit_sha: Mapped[str | None] = mapped_column(String(64))
     candidate_revision: Mapped[int | None]
     status: Mapped[str] = mapped_column(String(16))
+    # Set only for environment promotion MRs created or adopted by the platform.
+    deployment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("deployments.id", use_alter=True)
+    )
 
 
 class WebhookEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

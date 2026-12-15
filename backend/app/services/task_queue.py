@@ -7,7 +7,16 @@ from redis.asyncio import Redis
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.pipeline import Build, Deployment, OutboxEvent, Task
+from app.models import (
+    Deployment,
+    DeploymentStatus,
+    Environment,
+    OperationType,
+    Project,
+    TaskKind,
+)
+from app.models.pipeline import Build, DeploymentAttempt, OutboxEvent, Task
+from app.services import release
 from app.services.dev_pipeline import TERMINAL
 from app.services.project import lock_project
 
@@ -40,6 +49,13 @@ async def dispatch(session: AsyncSession, redis: Redis) -> None:
     await session.commit()
 
 
+async def block_unknown(session: AsyncSession, owner: Project, task: Task) -> None:
+    env = await session.get(Environment, task.environment_id)
+    if env is not None:
+        owner.blocked_reason = release.unknown_block(env.name)
+        owner.readiness_status = "BLOCKED"
+
+
 async def recover(session: AsyncSession) -> None:
     now = datetime.now(UTC)
     expired = list(
@@ -64,23 +80,29 @@ async def recover(session: AsyncSession) -> None:
             await session.commit()
             continue
         build = await session.scalar(select(Build).where(Build.task_id == task_id))
-        deployment = await session.scalar(select(Deployment).where(Deployment.task_id == task_id))
+        attempt = await session.scalar(
+            select(DeploymentAttempt).where(DeploymentAttempt.task_id == task_id)
+        )
         if current.stage == "ACTIVATE":
+            # A lost worker may have switched the release: verify before anything else.
             current.status, current.error_code = "UNKNOWN", "DEPLOY_LEASE_EXPIRED"
-            owner.blocked_reason = "DEV 部署状态待核验"
-            owner.readiness_status = "BLOCKED"
-            if deployment:
-                deployment.status = "UNKNOWN"
+            await block_unknown(session, owner, current)
+            if attempt:
+                attempt.status = "UNKNOWN"
         elif current.status == "CANCELING":
             current.status = "CANCELED"
         elif current.attempts < MAX_ATTEMPTS:
+            # A promotion always re-reads the MR before merging, so retrying is safe.
             retry(session, current, "WORKER_LOST")
         else:
             current.status, current.error_code = "FAILED", "WORKER_LOST"
         if build and build.status == "RUNNING":
             build.status = current.status
+        if attempt and attempt.status == "RUNNING":
+            attempt.status = current.status
         current.lease_token = None
         current.lease_until = None
+        await release.sync_request(session, current)
         await session.commit()
 
     waiting = list(
@@ -114,6 +136,31 @@ def retry(session: AsyncSession, task: Task, code: str) -> None:
     session.add(OutboxEvent(task_id=task.id, available_at=task.available_at))
 
 
+def reschedule(session: AsyncSession, task: Task, delay: timedelta, stage: str) -> None:
+    """Poll again later without spending a failure retry (waiting on GitLab merge rules)."""
+    task.status, task.stage, task.error_code = "PENDING", stage, None
+    task.attempts = max(task.attempts - 1, 0)
+    task.available_at = datetime.now(UTC) + delay
+    task.dispatched_at = None
+    task.lease_token, task.lease_until = None, None
+    session.add(OutboxEvent(task_id=task.id, available_at=task.available_at))
+
+
+async def abandon(session: AsyncSession, task: Task, code: str) -> None:
+    task.status, task.error_code = "CANCELED", code
+    if task.deployment_id is not None:
+        deployment = await session.get(Deployment, task.deployment_id, with_for_update=True)
+        if deployment is not None and deployment.status in (
+            DeploymentStatus.PENDING,
+            DeploymentStatus.WAITING_MERGE,
+            DeploymentStatus.DEPLOYING,
+        ):
+            failed = task.kind != TaskKind.DEV and code == "PROJECT_BLOCKED"
+            deployment.status = DeploymentStatus.FAILED if failed else DeploymentStatus.CANCELED
+            deployment.error_code = code
+    await session.commit()
+
+
 async def claim(session: AsyncSession, task_id: uuid.UUID) -> Task | None:
     task = await session.get(Task, task_id)
     if task is None or task.status in TERMINAL:
@@ -123,9 +170,26 @@ async def claim(session: AsyncSession, task_id: uuid.UUID) -> Task | None:
     now = datetime.now(UTC)
     if task.status not in ("PENDING", "QUEUED") or task.available_at > now:
         return None
-    if owner.blocked_reason or owner.active_iteration_id != task.iteration_id:
-        task.status, task.error_code = "CANCELED", "DEV_CHANNEL_UNAVAILABLE"
-        await session.commit()
+    deployment = (
+        await session.get(Deployment, task.deployment_id, populate_existing=True)
+        if task.deployment_id
+        else None
+    )
+    if task.kind == TaskKind.DEV:
+        if owner.blocked_reason or owner.active_iteration_id != task.iteration_id:
+            await abandon(session, task, "DEV_CHANNEL_UNAVAILABLE")
+            return None
+    elif deployment is None or deployment.status in (
+        DeploymentStatus.SUPERSEDED,
+        DeploymentStatus.CANCELED,
+        DeploymentStatus.REJECTED,
+    ):
+        await abandon(session, task, "DEPLOYMENT_SUPERSEDED")
+        return None
+    elif deployment.operation_type == OperationType.NORMAL and (
+        owner.blocked_reason or owner.active_iteration_id != task.iteration_id
+    ):
+        await abandon(session, task, "PROJECT_BLOCKED")
         return None
     running = await session.scalar(
         select(Task.id)
@@ -134,6 +198,15 @@ async def claim(session: AsyncSession, task_id: uuid.UUID) -> Task | None:
     )
     if running is not None:
         return None
+    if task.kind != TaskKind.PROMOTE:
+        unknown = await session.scalar(
+            select(Task.id)
+            .where(Task.environment_id == task.environment_id, Task.status == "UNKNOWN")
+            .limit(1)
+        )
+        if unknown is not None:
+            await abandon(session, task, "ENVIRONMENT_STATE_UNKNOWN")
+            return None
     task.lease_token = uuid.uuid4()
     task.lease_until = now + LEASE
     task.attempts += 1

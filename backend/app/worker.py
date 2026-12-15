@@ -14,7 +14,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import create_engine, create_sessionmaker
 from app.core.encryption import CredentialCipher
 from app.core.redis import create_redis
-from app.services import dev_webhooks, gitlab_settings, pipeline_runner, task_queue
+from app.services import dev_webhooks, gitlab_settings, pipeline_runner, promotion, task_queue
 
 logger = logging.getLogger(__name__)
 Factory = async_sessionmaker[AsyncSession]
@@ -61,7 +61,7 @@ async def consume(
                 async with factory() as session:
                     owned = await task_queue.claim(session, task_id)
                 if owned:
-                    await pipeline_runner.run(factory, settings, owned, limits)
+                    await promotion.run(factory, settings, owned, limits)
                 await redis.xack(task_queue.STREAM, task_queue.GROUP, redis_id)
                 await redis.xdel(task_queue.STREAM, redis_id)
         except ResponseError as exc:
@@ -99,9 +99,13 @@ async def outbox(factory: Factory, redis: Redis, settings: Settings) -> None:
         try:
             async with factory() as session:
                 await dev_webhooks.process_inbox(session, ctx)
-            await pipeline_runner.reconcile_unknown(factory, settings)
+            await promotion.reconcile_unknown(factory, settings)
         except Exception as exc:
             logger.error("Webhook reconciliation failed: %s", type(exc).__name__)
+        try:
+            await promotion.create_pending_tags(factory, settings)
+        except Exception as exc:
+            logger.error("Release tag compensation failed: %s", type(exc).__name__)
         await asyncio.sleep(2)
 
 
@@ -118,9 +122,15 @@ async def main(role: str) -> None:
             limits = pipeline_runner.PipelineLimits(
                 build=asyncio.Semaphore(settings.build_concurrency),
                 deploy=asyncio.Semaphore(settings.deploy_concurrency),
+                control=asyncio.Semaphore(settings.control_concurrency),
+            )
+            consumers = (
+                settings.build_concurrency
+                + settings.deploy_concurrency
+                + settings.control_concurrency
             )
             async with asyncio.TaskGroup() as group:
-                for _ in range(settings.build_concurrency + settings.deploy_concurrency):
+                for _ in range(consumers):
                     group.create_task(consume(factory, redis, settings, limits))
     finally:
         await redis.aclose()

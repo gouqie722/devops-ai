@@ -1,0 +1,14 @@
+[Unit]
+Description=DevOps AI Python example (DEV)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/apps/example-python/dev/current
+Environment=HOST=0.0.0.0
+Environment=PORT=8101
+ExecStart=/opt/apps/example-python/dev/current/.venv/bin/python -m example_app
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

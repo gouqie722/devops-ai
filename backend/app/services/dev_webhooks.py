@@ -1,4 +1,8 @@
-"""Close the durable GitLab inbox loop and verify DEV commits before queuing."""
+"""Close the durable GitLab inbox loop.
+
+DEV merges are verified before queuing a build; merges and pushes on test/uat/master are
+accepted only when they match a registered promotion, otherwise the project is blocked.
+"""
 
 import logging
 from datetime import UTC, datetime, timedelta
@@ -8,8 +12,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.integrations.gitlab.client import GitLabClient, GitLabError
-from app.models import AuditResult, AuditSource, Iteration, MergeRequest, Project, WebhookEvent
-from app.services import audit, gitlab_settings, repository, webhooks
+from app.models import (
+    AuditResult,
+    AuditSource,
+    Deployment,
+    DeploymentStatus,
+    Environment,
+    Iteration,
+    IterationStatus,
+    MergeRequest,
+    OperationType,
+    Project,
+    Task,
+    TaskKind,
+    WebhookEvent,
+)
+from app.services import audit, gitlab_settings, release, repository, webhooks
 from app.services.dev_pipeline import enqueue, verified_head, wants_dev_release
 from app.services.project import lock_project
 
@@ -92,6 +110,107 @@ async def auto_marker(client: GitLabClient, owner: Project, mr: MergeRequest, he
     return any(wants_dev_release(item.get("message")) for item in commits)
 
 
+def block(owner: Project, reason: str) -> None:
+    """Keep the first reason: later events must not hide what blocked the project."""
+    if not owner.blocked_reason:
+        owner.blocked_reason = reason
+    owner.readiness_status = "BLOCKED"
+
+
+async def promotion_legitimate(session: AsyncSession, deployment: Deployment | None) -> bool:
+    """A promotion merge is expected while the request waits for it or after it executed."""
+    if deployment is None or deployment.operation_type != OperationType.NORMAL:
+        return False
+    if deployment.status in (
+        DeploymentStatus.PENDING,
+        DeploymentStatus.WAITING_MERGE,
+        DeploymentStatus.DEPLOYING,
+        DeploymentStatus.SUCCESS,
+    ):
+        return True
+    executed = await session.scalar(
+        select(Task.id)
+        .where(Task.deployment_id == deployment.id, Task.kind == TaskKind.DEPLOY)
+        .limit(1)
+    )
+    return executed is not None
+
+
+async def promotion_merge(session: AsyncSession, owner: Project, mr: MergeRequest) -> str:
+    if mr.status != "merged":
+        return "PROCESSED"
+    deployment = (
+        await session.get(Deployment, mr.deployment_id, with_for_update=True)
+        if mr.deployment_id
+        else None
+    )
+    if (
+        deployment is not None
+        and mr.merged_commit_sha == deployment.expected_commit_sha
+        and await promotion_legitimate(session, deployment)
+    ):
+        if deployment.status in (DeploymentStatus.PENDING, DeploymentStatus.WAITING_MERGE):
+            await release.wake_promotion(session, deployment, None)
+        return "PROCESSED"
+    block(owner, f"{mr.target_branch} 分支出现未登记的合并，等待管理员协调")
+    return "UNREGISTERED_MR"
+
+
+async def environment_push(session: AsyncSession, owner: Project, event: WebhookEvent) -> str:
+    branch = str(event.payload.get("ref", "")).removeprefix("refs/heads/")
+    after = event.payload.get("after")
+    if after == "0" * 40:
+        block(owner, f"{branch} 分支被删除，等待管理员协调")
+        return "BRANCH_DELETED"
+    if after in (owner.release_baseline_sha, owner.current_production_commit_sha):
+        return "PROCESSED"
+    deployments = await session.scalars(
+        select(Deployment)
+        .join(Environment, Environment.id == Deployment.environment_id)
+        .where(
+            Deployment.project_id == owner.id,
+            Environment.branch_name == branch,
+            Deployment.expected_commit_sha == after,
+        )
+    )
+    for deployment in deployments:
+        if await promotion_legitimate(session, deployment):
+            return "PROCESSED"
+    block(owner, f"{branch} 分支出现未登记的变更，等待管理员协调")
+    return "UNVERIFIED_PUSH"
+
+
+def reject(session: AsyncSession, owner: Project, disposition: str) -> None:
+    audit.record(
+        session,
+        action="webhook.reject",
+        resource_type="project",
+        resource_id=str(owner.id),
+        actor_user_id=None,
+        result=AuditResult.FAILURE,
+        source=AuditSource.WEBHOOK,
+        detail={"reason": disposition},
+    )
+
+
+async def process_environment_event(
+    session: AsyncSession, event: WebhookEvent, mr: MergeRequest | None
+) -> None:
+    owner = await lock_project(session, event.project_id)
+    await session.refresh(event, with_for_update=True)
+    if event.status not in ("PENDING", "VERIFIED"):
+        await session.commit()
+        return
+    if mr is not None:
+        disposition = await promotion_merge(session, owner, mr)
+    else:
+        disposition = await environment_push(session, owner, event)
+    event.status = disposition[:16]
+    if disposition != "PROCESSED":
+        reject(session, owner, disposition)
+    await session.commit()
+
+
 async def process_event(
     session: AsyncSession,
     client: GitLabClient,
@@ -114,8 +233,14 @@ async def process_event(
         )
         if mr is None:
             disposition = "MISMATCH"
+        elif mr.target_branch != "dev":
+            await process_environment_event(session, event, mr)
+            return
     elif event.kind == "push" and event.payload.get("ref") == "refs/heads/dev":
         mr, disposition = await verified_push(session, client, owner, event)
+    elif event.kind == "push":
+        await process_environment_event(session, event, None)
+        return
 
     if mr is not None and not (
         mr.status == "merged"
@@ -143,8 +268,7 @@ async def process_event(
         await session.commit()
         return
     if disposition == "UNVERIFIED_PUSH":
-        owner.blocked_reason = "检测到未经 MR 验证的 DEV Push"
-        owner.readiness_status = "BLOCKED"
+        block(owner, "检测到未经 MR 验证的 DEV Push")
     if mr is not None and disposition == "PROCESSED" and mr.merged_commit_sha:
         iteration = (
             await session.get(Iteration, owner.active_iteration_id)
@@ -153,6 +277,13 @@ async def process_event(
         )
         if iteration is None or iteration.created_at > event.created_at:
             disposition = "NO_ACTIVE_DEV"
+        elif (
+            iteration.status != IterationStatus.DEVELOPING
+            and mr.merged_commit_sha != iteration.candidate_commit_sha
+        ):
+            # dev moved away from the frozen candidate: promotions can no longer match it.
+            block(owner, "候选版本冻结后 dev 分支发生变更，等待管理员协调")
+            disposition = "DEV_AFTER_FREEZE"
         elif marker:
             try:
                 await enqueue(
@@ -163,15 +294,6 @@ async def process_event(
         elif mr.iteration_id is None:
             mr.iteration_id = iteration.id
     event.status = disposition[:16]
-    if disposition in ("UNVERIFIED_PUSH", "NO_ACTIVE_DEV", "MISMATCH"):
-        audit.record(
-            session,
-            action="dev.webhook.reject",
-            resource_type="project",
-            resource_id=str(owner.id),
-            actor_user_id=None,
-            result=AuditResult.FAILURE,
-            source=AuditSource.WEBHOOK,
-            detail={"reason": disposition},
-        )
+    if disposition in ("UNVERIFIED_PUSH", "NO_ACTIVE_DEV", "MISMATCH", "DEV_AFTER_FREEZE"):
+        reject(session, owner, disposition)
     await session.commit()

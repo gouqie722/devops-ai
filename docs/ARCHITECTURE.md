@@ -11,7 +11,7 @@
 | migrate | `backend/alembic/`（一次性 `alembic upgrade head`） | Phase 1 |
 | mysql | MySQL 8（Compose 内 `mysql:8.4`；本地开发直连测试环境 MySQL），业务状态最终依据 | Phase 1 |
 | redis | Redis，健康检查；Streams 调度从 Phase 3 开始 | Phase 1 |
-| worker / outbox | `backend/app/worker/` | Phase 3 引入 |
+| worker / outbox | `backend/app/worker.py`（`worker` 执行任务，`outbox` 投递、恢复、Webhook 收件箱、UNKNOWN 核验与 Tag 补偿） | Phase 3 引入，Phase 4 扩展 |
 
 ## 后端分层
 
@@ -23,6 +23,49 @@ core: config / db / redis / security / encryption / errors / trace
 
 - 路由只做参数解析、依赖注入和响应组装；权限与业务判断在 `services/`。
 - Worker（Phase 3）与 API 共享 `services/`，不复制业务规则。
+
+## 发布流程（Phase 4）
+
+| 模块 | 职责 |
+|---|---|
+| `services/release.py` | 阶段确认（开发完成、测试/验收通过与不通过、退回、取消）、候选冻结与失效、部署申请重试、受控合并触发、`allowed_actions`，以及 Worker 成功后的状态推进 `record_success` |
+| `services/approvals.py` | 申请上线、审批与拒绝；审批绑定候选代次、产物、Commit、生产基线与生产产物 |
+| `services/rollback.py` | 选择环境历史成功产物发起回滚，生产回滚走审批 |
+| `services/reconcile.py` | 管理员基线协调核验，平台不改写 Git |
+| `services/promotion.py` | Worker 执行器：`PROMOTE`（受控 fast-forward MR 合并）、`DEPLOY`（复用候选产物部署）、UNKNOWN 远程核验、Tag 补偿 |
+
+任务类型 `tasks.kind`：`DEV`（构建并部署 DEV）、`PROMOTE`、`DEPLOY`。所有类型共用一个 Redis Stream，按项目串行抢占（同一项目同时只运行一个任务）。
+
+```text
+开发完成 → deployments(TEST, PENDING) + PROMOTE
+PROMOTE: 校验 dev HEAD = 候选、test 可快进 → 复用或创建 MR → GitLab 允许时带 sha 合并
+         不允许合并时 → WAITING_MERGE，任务 30 秒后重新检查（不消耗失败重试）
+         合并核验 test HEAD = 候选 → DEPLOYING + DEPLOY
+DEPLOY:  激活前再次核验分支与阶段 → SSH 原子切换 → 健康检查 → record_success
+         TEST 成功：WAITING_TEST → TESTING；UAT 成功：TESTING → ACCEPTANCE；
+         PROD 成功：写 released_iterations、迭代 RELEASED、更新生产基线、释放通道
+```
+
+test/uat/master 上的 MR 合并或 Push 只有对应已登记的晋级申请才视为合法，否则阻断项目等待管理员协调。
+
+## 运行时适配器（Phase 5）
+
+STATIC、NODE、PYTHON、JAVA 四类项目共用同一个 BuildPipeline（容器内执行安装与构建命令，归档 `artifact_path`）和同一个 DeployPipeline（`integrations/dev_deploy.py`：上传、校验、解压、激活、重启、健康检查、失败恢复）。差异只在推荐构建模板（`services/repository.py` 的 `recommend_build`）和部署时的 Prepare 步骤：
+
+- `prepare_command()` 只对 PYTHON 返回脚本。脚本在解压校验之后、读取当前版本和激活之前运行，在新版本目录内离线创建 `.venv`，只安装产物 `wheelhouse/` 中的 wheel。失败时 `current` 不变。
+- NODE 产物包含生产依赖 `node_modules`，JAVA 产物为 `app.jar`，STATIC 为构建后的静态文件，三者不需要 Prepare。
+- 平台不在目标机安装运行时。目标机需预装对应的 `python3`（含 venv）、`node` 或 `java`，部署用户需能执行 `systemctl restart -- <service>`。示例项目见 `examples/python`、`examples/node`、`examples/java`。
+
+## 前端页面（Phase 5）
+
+| 路由 | 页面 | 说明 |
+|---|---|---|
+| `/projects/:id` | 项目详情 | 「环境」Tab 显示四环境卡片（当前 Commit/产物、部署历史、回滚）；「构建与产物」Tab；管理员可在阻断提示中发起基线协调 |
+| `/iterations/:iterationId` | 迭代详情 | 四阶段卡片，按钮只按后端 `allowed_actions` 显示；验证记录与部署申请表 |
+| `/tasks` | 任务中心 | 任务列表、`?task=<id>` 打开详情抽屉，构建步骤与 SSE 实时日志（`components/TaskLogViewer.tsx`） |
+| `/approvals` | 生产审批（仅 ADMIN） | 按每行 `allowed_actions` 显示通过/拒绝 |
+
+前端不推断发布流程状态，所有判断以服务端返回为准。
 
 ## 认证与授权（Phase 1）
 
